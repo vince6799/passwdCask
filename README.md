@@ -5,7 +5,11 @@
 
 ## 状态
 
-MVP-0 进行中（E0 工程基线已完成）。任务与验收见 [`docs/TASKS.md`](docs/TASKS.md)，产品规划见 [`docs/PLAN.md`](docs/PLAN.md)。
+MVP-0 进行中（E0/E1 完成）。微任务与验收见 [`docs/TASKS.md`](docs/TASKS.md)，产品规划见 [`docs/PLAN.md`](docs/PLAN.md)，开发协作规则（AFP 监控/交接/提交）见 [`docs/AGENT_RULES.md`](docs/AGENT_RULES.md)，每轮交接见 [`docs/HANDOVER.md`](docs/HANDOVER.md)。
+
+```bash
+bash scripts/afp.sh   # 查 Agent Plan Personal Small 5h 窗口 AFP 用量（>=75% 退出码 2）
+```
 
 > ⚠️ **尚未完成第三方密码学审计，不要把它作为你唯一一份密码副本。** 见 [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) 与 [`SECURITY.md`](SECURITY.md)。
 
