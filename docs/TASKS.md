@@ -10,10 +10,11 @@
 | Epic | 状态 | 备注 |
 |---|---|---|
 | E0 仓库与工程基线 | ✅ 2026-12-24（commit 73f3f37） | 2026-12-24 已按用户决定改名为 **passwdCask**；等用户 push |
-| E1 密码学密钥体系 | ⏳ 待确认默认决策后开工 | — |
+| E1 密码学密钥体系 | ✅ 2026-12-24 | crypto/{mod,keys,kdf,aead,policy}.rs；向量/属性测试 30 个；docs/CRYPTO.md |
+| E2 Vault 容器格式 | ⏳ 下一项 | — |
 
 ### 已知环境事实
-- 代码仓目标 `vince6799/passwdCask`（原 `passCask` 空仓需在 GitHub 改名或新建）；`caskdb` API 404（私有或未建）。
+- 代码仓 `github.com/vince6799/passwdCask`（SSH 已推送，remote origin=git@github.com:vince6799/passwdCask.git）；数据仓 `github.com/vince6799/caskdb`（私有，已初始化并推送 README）。
 - 本机 Rust 1.100.1 / cargo / clippy / rustfmt 均就绪；无 `gh` CLI；需用户 push 或提供凭据。
 - 容器 magic 已从 `PCAS` 改为 `PWCK`。
 

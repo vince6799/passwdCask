@@ -13,6 +13,18 @@
 | `secrecy` | 0.10 | 密钥类型防泄漏 | MIT OR Apache-2.0 | E1 / T1.1 |
 | `zeroize` | 1（derive） | 内存清零 | Apache-2.0 OR MIT | E1 / T1.1 |
 
+## 已引入（E1）
+
+| crate | 版本 | 用途 | 许可证 |
+|---|---|---|---|
+| `argon2` | 0.5 | Argon2id KDF | MIT OR Apache-2.0 |
+| `chacha20poly1305` | 0.10 | XChaCha20-Poly1305 AEAD | MIT OR Apache-2.0 |
+| `hkdf` / `sha2` | 0.12 / 0.10 | HKDF-SHA512 | MIT OR Apache-2.0 |
+| `getrandom` | 0.3 | OS CSPRNG | MIT OR Apache-2.0 |
+| `hex` | 0.4 | 容器/配置 hex 编解码 | MIT OR Apache-2.0 |
+| `unicode-normalization` | 0.1 | 主密码 NFC 归一 | MIT OR Apache-2.0 |
+| `proptest`（dev） | 1 | 属性测试 | MIT OR Apache-2.0 |
+
 ## 规划中（后续 task 引入时更新）
 
 `argon2`（Argon2id）、`hkdf`、`chacha20poly1305`（XChaCha20-Poly1305）、`getrandom`、`rand`、
