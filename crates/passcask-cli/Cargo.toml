@@ -1,0 +1,18 @@
+[package]
+name = "passcask-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Command-line interface for passCask"
+
+[[bin]]
+name = "passcask"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+passcask-core = { path = "../passcask-core" }

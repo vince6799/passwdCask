@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+.DS_Store
+.env
+*.cblob
+!crates/**/tests/fixtures/**/*.cblob
+/tmp
+/scratch
+
+# Tauri / app build outputs (added in E10)
+/apps/passcask-app/dist
+/apps/passcask-app/src-tauri/target
+/apps/passcask-app/src-tauri/gen
+/node_modules

@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["crates/passcask-core", "crates/passcask-cli"]
+default-members = ["crates/passcask-core", "crates/passcask-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/vince6799/passCask"
+authors = ["passCask contributors"]
+
+[workspace.dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+secrecy = "0.10"
+thiserror = "1"
+zeroize = { version = "1", features = ["derive"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+panic = "abort"
+strip = "symbols"

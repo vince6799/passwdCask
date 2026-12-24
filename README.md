@@ -1,0 +1,41 @@
+# passCask
+
+> **passCask — your passwords, locked in a cask.**
+> 零知识、端到端加密的密码与密钥管理器（Rust core + CLI + Tauri 2 GUI，五端：Linux / Windows / macOS / iOS / Android）。
+
+## 状态
+
+MVP-0 进行中（E0 工程基线已完成）。任务与验收见 [`docs/TASKS.md`](docs/TASKS.md)，产品规划见 [`docs/PLAN.md`](docs/PLAN.md)。
+
+> ⚠️ **尚未完成第三方密码学审计，不要把它作为你唯一一份密码副本。** 见 [`docs/LIMITATIONS.md`](docs/LIMITATIONS.md) 与 [`SECURITY.md`](SECURITY.md)。
+
+## 结构
+
+```
+crates/passcask-core   核心库：加密、vault 容器、TOTP、生成器、本地密文库、同步引擎
+crates/passcask-cli    CLI，可执行文件名 passcask
+apps/passcask-app      Tauri 2 GUI（E10 加入）
+docs/                  PLAN.md / TASKS.md / CRYPTO.md / FORMAT.md / SYNC.md / CLI.md
+```
+
+## 仓库
+
+| 用途 | 地址 |
+|---|---|
+| 代码 | <https://github.com/vince6799/passCask> |
+| 加密数据（仅 `.cblob` 密文） | <https://github.com/vince6799/caskdb>（私有） |
+
+## 开发
+
+```bash
+make verify      # fmt-check + clippy + test
+make check
+make test
+make run-cli
+```
+
+要求 Rust stable ≥ 1.75（开发用 1.100 验证）。
+
+## 许可证
+
+MIT OR Apache-2.0。
