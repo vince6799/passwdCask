@@ -9,34 +9,40 @@
 2. 读 `docs/HANDOVER.md`（上次交接：进度 / 下一个微任务 / 未决问题）。
 3. 读 `docs/TASKS.md`，找到**第一个未勾选（⬜）的微任务**（按 Epic → 编号顺序）。
 4. 检查工作区：`git status --short`、`git log --oneline -3`、`git fetch origin && git status -sb`。若有未提交改动或落后/领先，先按 handover 恢复（见 §4）。
-5. 运行 `bash scripts/afp.sh` 获取当前 5h AFP 基线。若已 ≥ 75%，直接走 §2 写交接并结束，不开始新任务。
+5. 运行 `bash scripts/afp.sh` 取 AFP 基线。若已触发 soft（5h ≥ 75% 或 weekly ≥ 88%）或 hard（5h ≥ 85% 或 weekly ≥ 95%），直接走 §2 写交接并结束，不开始新任务。
 6. 按微任务顺序开发；每完成一个微任务，先跑验收命令，再查一次 AFP（§1）。
 
 ## 1. AFP 监控规则
 
-- **监控对象**：Agent Plan Personal（`tier=small`）的 **5 小时窗口 AFP 用量**。
+- **监控对象**：Agent Plan Personal（`tier=small`）的 **5 小时窗口 AFP**（任务节奏），**同时看 weekly 窗口**（周期上限保护：weekly 一旦耗尽，即使 5h 还有余量也无法调用）。
 - **查询命令**（脚本已封装，直接调用即可）：
   ```bash
-  bash scripts/afp.sh        # stdout=JSON 摘要（percent/used/total/reset_at/tier/at_or_above_threshold）
-                              # stderr=单行摘要；exit 0=低于阈值，2=达到阈值，1=查询失败
+  bash scripts/afp.sh
+  # stdout=JSON 摘要；stderr=单行摘要
+  # exit 0=ok，2=soft（收尾当前微任务、不再开新任务），3=hard（立即写 HANDOVER 并结束），1=查询失败
   ```
   脚本内部等价于：
   ```bash
   ARKCLI_NO_UPDATE_NOTIFIER=1 ARKCLI_CALLER_TYPE=ai_agent ARKCLI_CALLER_NAME=pi \
     ARKCLI_SKILL_NAME=arkcli-usage arkcli usage plan --product agent-plan --format json \
-    | jq '.items[] | select(.product=="agent-plan" and .edition=="personal")
-          | .periods[] | select(.label=="5h")'
+    | jq '.items[] | select(.product=="agent-plan" and .edition=="personal")'
   ```
   必须带 `arkcli` 归因前缀；只读查询，不需要二次确认。
+- **阈值（默认；可用 env 覆盖：`AFP_SOFT/AFP_HARD/AFP_WEEKLY_SOFT/AFP_WEEKLY_HARD`）**：
+  | 级别 | 5h 窗口 | weekly 窗口 | 动作 |
+  |---|---|---|---|
+  | soft | ≥ 75% | ≥ 88% | 把**当前**微任务做完到干净可提交状态（commit+push+勾选 TASKS），**不再开新微任务**；刷新 HANDOVER；结束本轮回复（视为准停工） |
+  | hard | ≥ 85% | ≥ 95% | **立即停止**：不开始/不继续新工作；写 HANDOVER → commit+push → 结束本轮回复 |
+  说明：75%→85% 之间的 10% 是收尾缓冲（写交接、跑最终验收、push 都要花 AFP）；weekly 软/硬阈值同理。
+- **自适应护栏**：开始任一微任务前，若「当前 5h percent + 8」≥ hard 阈值，则视为 soft：不开这个微任务，直接收尾并写 HANDOVER。（粗估单微任务消耗 = 5–8 个百分点；每次会话的实际消耗写进 HANDOVER 备查。）
 - **查询时机**：
   - 会话开始（§0 第 5 步）；
   - **每完成一个微任务后、开始下一个微任务前**；
-  - 单次微任务若工具调用很多或耗时较长，过程中可追加查询。
-- **阈值 75%**：
-  - `percent >= 75`（或脚本 exit=2）→ **立即停止**：不开始新的微任务。
-  - 正在进行的微任务若未完成：把它标记为 `🟨（进行中）` 写清已做的步骤，不要提交半成品（除非它是完整可编译的增量：可编译+测试通过则照常 commit，否则回退工作区）。
-  - 执行 §2 交接（写 `docs/HANDOVER.md` + 更新 `docs/TASKS.md` 状态 + commit + push）。
-  - 结束本轮回复，末尾明确写：`AFP 75% 触发，已于 <时间> 写交接文档；5h 窗口 reset_at=<reset_at>，重置后重新启动我将从 T… 继续。`
+  - 单次微任务工具调用很多或耗时较长时，中途追加查询。
+- **触发时的动作**：
+  - hard/soft 触发后都按 §2 更新 `docs/HANDOVER.md`，同步 `docs/TASKS.md`（进行中的记为 `[~]` 并写清已完成/未完成步骤），commit + push。
+  - 正在进行的微任务未完成且不可编译：回退该微任务未提交改动（`git checkout --` 或 stash 记录），保持工作区干净。
+  - 结束本轮回复，末尾明确写：`AFP <soft|hard> 触发（5h=X%/weekly=Y%），已于 <时间> 写交接文档；5h reset_at=<reset_at>，weekly reset_at=<weekly_reset_at>。重启后我将从 T… 继续。`
 - **查询失败降级**（arkcli 未登录 / 超时 / 网络）：
   - 重试 1 次；仍失败则在本次回复中标注「AFP 未知」，继续当前微任务，但**不要开启新的 Epic**。
   - 连续 2 次查询失败时：保守每完成 1 个微任务就更新一次交接并暂停，等待用户恢复 arkcli。
@@ -44,7 +50,7 @@
 
 ## 2. 交接文档（`docs/HANDOVER.md`）
 
-**触发条件**：AFP ≥ 75%；用户要求暂停；一轮对话结束前若有未完成工作；发现阻塞项（缺密钥、缺账号、编译环境损坏等）。
+**触发条件**：AFP 达到 soft/hard 阈值（默认 5h ≥ 75%/85%，weekly ≥ 88%/95%）；用户要求暂停；一轮对话结束前若有未完成工作；发现阻塞项（缺密钥、缺账号、编译环境损坏等）。
 
 必须包含（≤ 80 行，新内容在上，保留最近 3 次记录）：
 1. 生成时间（北京时间）与 AFP 快照：`5h percent / used / total / reset_at`，附带 weekly/monthly percent。
