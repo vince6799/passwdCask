@@ -21,4 +21,4 @@ audit:
 verify: fmt-check lint test
 
 run-cli:
-	cargo run -p passcask-cli --bin passcask -- --help
+	cargo run -p passwdcask-cli --bin passwdcask -- --help

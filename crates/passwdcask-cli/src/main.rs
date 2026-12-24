@@ -1,19 +1,19 @@
-//! `passcask` CLI entry point.
+//! `passwdcask` CLI entry point.
 
 use clap::Parser;
 use std::path::PathBuf;
 
-/// passCask — your passwords, locked in a cask.
+/// passwdCask — your passwords, locked in a cask.
 #[derive(Debug, Parser)]
 #[command(
-    name = "passcask",
+    name = "passwdcask",
     version,
-    about = "passCask — your passwords, locked in a cask",
+    about = "passwdCask — your passwords, locked in a cask",
     propagate_version = true
 )]
 struct Cli {
     /// Use an isolated home directory instead of the default config/data dirs.
-    #[arg(long, global = true, value_name = "DIR", env = "PASSCASK_HOME")]
+    #[arg(long, global = true, value_name = "DIR", env = "PASSWDCASK_HOME")]
     home: Option<PathBuf>,
 
     /// Emit machine-readable JSON where supported.
@@ -28,9 +28,9 @@ struct Cli {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     println!(
-        "passcask {} (core {})",
+        "passwdcask {} (core {})",
         env!("CARGO_PKG_VERSION"),
-        passcask_core::VERSION
+        passwdcask_core::VERSION
     );
     let _ = (cli.home, cli.json, cli.verbose);
     Ok(())

@@ -1,4 +1,4 @@
-//! # passcask-core
+//! # passwdcask-core
 //!
 //! Zero-knowledge password vault core: key hierarchy, vault container format,
 //! TOTP, password generator, local ciphertext store, and sync engine.

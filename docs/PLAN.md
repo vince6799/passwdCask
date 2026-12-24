@@ -1,10 +1,29 @@
-# PasswordCask（passCask）— 产品功能规划 v0.1
+# passwdCask — 产品功能规划 v0.1
 
 > 定位：零知识、端到端加密的密码与密钥管理器。对标 1Password 的能力与体验，但**独立品牌、独立代码、独立 UI/图标/文案**（不复制其任何美术资源、商标、专有格式实现细节）。
 
 ## 1. 命名
 
-第二轮候选（按推荐度排序，均需查域名/商标/商店重名）：
+### 定名（终稿，2026-12-24 改名）
+
+| 用途 | 名称 | 说明 |
+|---|---|---|
+| 短品牌（展示/图标/宣传） | **passwdCask** | `passwd`（Unix 语义里的 password）+ `Cask`；品牌视觉只用这一个名 |
+| CLI 可执行文件名 | `passwdcask` | 全小写 |
+| 仓库 / 包 / 域名 | `passwdcask` | 代码仓 `github.com/vince6799/passwdCask`（需用户将原 `passCask` 改名或新建）；域名 `passwdcask.com` / `passwdcask.app`（需注册商确认） |
+| 核心 crate | `passwdcask-core` | Rust、无 UI 依赖 |
+| CLI crate | `passwdcask-cli`（bin = `passwdcask`） | |
+| GUI | `passwdcask-app` | Tauri 2，一套前端五端 |
+| bundle id | `app.passwdcask.desktop` / `.ios` / `.android` | |
+| 容器 magic | `PWCK` | 旧 `PCAS` 已弃用 |
+| 后续 | `passwdcask-extension`、`passwdcask-server`、`passwdcask-mobile` | |
+
+- 商标注意：`PASS` / `PASSWD` / `PASSWORD` 均为描述性词，显著性弱；注册以 **passwdCask** 组合图/文字申请，图形与图标突出 C 与匣子意象。
+- 规范：代码、文件名、路径一律小写 `passwdcask`；品牌展示写 `passwdCask`；**旧名 `passCask` / `passwordCask` 不再使用**。
+- 仓库根目录：`/Volumes/DATA/project/passwdcask`。
+- 备份：`pwdCask` 已被否决（Unix 中 `pwd` = print working directory，歧义）。
+
+#### 历史候选（已弃用，仅记录）
 
 | 候选项 | 中文名 | 词源与意象 | 优点 | 风险点 |
 |---|---|---|---|---|
@@ -17,24 +36,7 @@
 | **Vessel** | 器 | 容器/舟 | 简洁国际化 | 大词，商标拥挤 |
 | **Hush** | 缄 | 嘘/缄默 | 双关「沉默的密码」 | 词太常见 |
 
-定名评估标准：4–7 字母、非通用词、可注册 `.app/.com`、App Store / Google Play / npm / crates.io 无重名。**建议 Cask、Coffer、Ward 三选一**。
-
-### 定名（终稿）
-
-| 用途 | 名称 | 说明 |
-|---|---|---|
-| 短品牌（展示/图标/宣传） | **passCask** | camelCase：p 小写、C 大写；产品视觉只用这一个名 |
-| CLI 可执行文件名 | `passcask` | 全小写 |
-| 仓库 / 包 / 域名 | `passcask` | repo `passcask`；域名 `passcask.com` / `passcask.app`（需注册商确认） |
-| 核心 crate | `passcask-core` | Rust、无 UI 依赖 |
-| CLI crate | `passcask-cli`（bin = `passcask`） | |
-| GUI | `passcask-app` | Tauri 2，一套前端五端 |
-| bundle id | `app.passcask.desktop` / `.ios` / `.android` | |
-| 后续 | `passcask-extension`、`passcask-server`、`passcask-mobile` | |
-
-- 商标注意：`PASS` / `PASSWORD` 是描述性词，显著性弱；注册以 **passCask** 组合图/文字申请，图形与图标突出 C 与匣子意象。
-- 规范：代码、文件名、路径一律小写 `passcask`；品牌展示写 `passCask`；不再使用 `passwordCask` / `passwordcask`。
-- 仓库根目录：`/Volumes/DATA/project/passcask`。
+定名评估标准：4–7 字母、非通用词、可注册 `.app/.com`、App Store / Google Play / npm / crates.io 无重名。
 
 ## 2. 目标与非目标
 
@@ -139,7 +141,7 @@
   - 扩展不联网：所有加解密在扩展内，通过本机 IPC 或直连 API（仅密文）
 - 桌面 Quick Access（全局快捷键浮层，搜索 + 复制/填充）
 - 系统级自动填充：macOS/iOS AutoFill Credential Provider；Windows 无障碍/UI Automation；Android AutofillService
-- CLI 注入（`passcask inject` / 模板渲染）与 SSH agent
+- CLI 注入（`passwdcask inject` / 模板渲染）与 SSH agent
 
 ### M5 安全监控 Watchtower（P1）
 - 弱密码 / 重复使用 / 已泄露（HIBP k-匿名，`/range/[prefix]` 仅发 hash 前 5 位）
@@ -184,7 +186,7 @@
 
 | 层 | 选型 | 说明 |
 |---|---|---|
-| 核心库 `passcask-core` | Rust（无 UI 依赖） | 加密、KDF、vault 模型、同步合并、导入导出、TOTP、生成器；`no_std` 友好、零化可控 |
+| 核心库 `passwdcask-core` | Rust（无 UI 依赖） | 加密、KDF、vault 模型、同步合并、导入导出、TOTP、生成器；`no_std` 友好、零化可控 |
 | 跨端绑定 | **UniFFI**（Swift/Kotlin 绑定）| iOS 用 Swift，Android 用 Kotlin 调核心；桌面与 CLI 直接链接 |
 | 统一 UI | **Tauri 2（同一前端、原位打包五端）** | 桌面三系统成熟；Tauri 2 移动端支持 iOS/Android，前端复用 React+TS |
 | 备选 UI | SwiftUI / Jetpack Compose + Dioxus(RS) | 若 Tauri 移动端在生物识别、文件选择等处不够顺手，iOS/Android 可退到原生壳，核心与逻辑不变 |
@@ -229,7 +231,7 @@ trait RemoteStore {                    // 同步层唯一依赖
 
 | 用途 | 仓库 | 说明 |
 |---|---|---|
-| 代码 | `https://github.com/vince6799/passCask` | 公开、空仓、默认分支 `main`；本地工作目录 `/Volumes/DATA/project/passcask` |
+| 代码 | `https://github.com/vince6799/passwdCask` | 原 `vince6799/passCask`（空仓）**需在 GitHub 侧改名/新建**；默认分支 `main`；本地工作目录 `/Volumes/DATA/project/passwdcask` |
 | 数据（加密 vault） | `https://github.com/vince6799/caskdb` | **必须为私有**（API 返回 404，待用户确认私有/已建）；默认路径 `vaults/<vault_id>.cblob`，分支 `main` |
 
 > 注意：密码仓只放 `.cblob` 密文容器；**任何明文/Secret Key/主密码不得进 caskdb**。GitHub 仓默认配置写在 `GitHubConfig::default_preset()`（owner=vince6799, repo=caskdb, branch=main, path=vaults/<vault_id>.cblob）。
@@ -246,7 +248,7 @@ trait RemoteStore {                    // 同步层唯一依赖
 
 | 阶段 | 内容 | 预估 |
 |---|---|---|
-| **Phase 0 — 地基** | 名字/商标核查、威胁模型定稿、密码学方案评审（外部专家）、`passcask-core` 密钥体系 + 已知向量测试、协议设计（API v1 文档） | 3–4 周 |
+| **Phase 0 — 地基** | 名字/商标核查、威胁模型定稿、密码学方案评审（外部专家）、`passwdcask-core` 密钥体系 + 已知向量测试、协议设计（API v1 文档） | 3–4 周 |
 | **Phase 1 — 可自用 MVP** | 服务端（账户/认证/vault/条目同步）+ 桌面端（解锁、CRUD、生成器、搜索、TOTP）+ Emergency Kit | 8–10 周 |
 | **Phase 2 — 体验闭环** | 浏览器扩展（填充/保存/更新）、Quick Access、自动锁定/生物识别、导入（CSV/1pux/Bitwarden） | 6–8 周 |
 | **Phase 3 — 安全与共享** | Watchtower、历史版本、条目分享、家庭成员、附件 | 6–8 周 |
@@ -280,9 +282,9 @@ trait RemoteStore {                    // 同步层唯一依赖
 目标：**一个能真实保管密码、且五端都能装上的最小可用品**，先验证加密与同步两条命门。
 
 ### 做
-- `passcask-core`（Rust）：Argon2id + Secret Key → MUK → AK → VK → IK；XChaCha20-Poly1305 加解密；vault 容器格式 v1；TOTP；密码生成器；已知向量测试
+- `passwdcask-core`（Rust）：Argon2id + Secret Key → MUK → AK → VK → IK；XChaCha20-Poly1305 加解密；vault 容器格式 v1；TOTP；密码生成器；已知向量测试
 - 同步：`RemoteStore` trait + 三个实现：`LocalFolder`、`GitHub 私有仓库（Contents/Blob API）`、`WebDAV`；带 `base_rev` 条件写与冲突拒绝
-- CLI（`passcask`）：`init` / `unlock` / `add` / `get` / `list` / `gen` / `totp` / `sync` / `export` —— 在五端零成本可跑，也是密码学回归测试入口
+- CLI（`passwdcask`）：`init` / `unlock` / `add` / `get` / `list` / `gen` / `totp` / `sync` / `export` —— 在五端零成本可跑，也是密码学回归测试入口
 - GUI（Tauri 2 一套前端）：解锁页（主密码 + Secret Key）、条目列表/详情/搜索、复制隐藏字段（剪贴板 10s 自动清除）、密码生成、TOTP、设置里的同步后端配置与手动同步、Emergency Kit 导出
 - 平台产出：macOS(.dmg) / Windows(.msi) / Linux(.AppImage/.deb) / iOS(TestFlight) / Android(.apk)
 
@@ -303,4 +305,4 @@ trait RemoteStore {                    // 同步层唯一依赖
 1. 定名：Cask / Coffer / Ward / Sesame 里选一个（或继续加候选）
 2. 确认 MVP-0 范围（上述 3 周版）
 3. 确认云盘后端优先级：GitHub + 本地文件夹 + WebDAV 是否够，S3 是否要进 MVP
-4. 确认后我立即开工：建 workspace（`passcask-core` / `passcask-cli` / `passcask-app`）+ 加密模块 + 已知向量测试 + `RemoteStore` trait 与 LocalFolder 实现
+4. 确认后我立即开工：建 workspace（`passwdcask-core` / `passwdcask-cli` / `passwdcask-app`）+ 加密模块 + 已知向量测试 + `RemoteStore` trait 与 LocalFolder 实现

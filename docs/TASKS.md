@@ -1,4 +1,4 @@
-# passCask — MVP-0 Task Breakdown v1
+# passwdCask — MVP-0 Task Breakdown v1
 
 > 依据 `docs/PLAN.md` §11（MVP-0）。**本文档仅拆解 MVP-0**；Phase 2+ 只列 backlog 标题。
 > 每条任务给出：交付物、依赖、验收标准、预估（人时）。确认后按 ID 顺序实现。
@@ -9,15 +9,16 @@
 
 | Epic | 状态 | 备注 |
 |---|---|---|
-| E0 仓库与工程基线 | ✅ 2026-12-24（commit 73f3f37） | 等用户 push 到 origin（本地无 GitHub 凭据） |
+| E0 仓库与工程基线 | ✅ 2026-12-24（commit 73f3f37） | 2026-12-24 已按用户决定改名为 **passwdCask**；等用户 push |
 | E1 密码学密钥体系 | ⏳ 待确认默认决策后开工 | — |
 
-### 已知环境事実
-- 代码仓 `vince6799/passCask` 当前为空（public, main），`caskdb` API 404（私有或未建）。
+### 已知环境事实
+- 代码仓目标 `vince6799/passwdCask`（原 `passCask` 空仓需在 GitHub 改名或新建）；`caskdb` API 404（私有或未建）。
 - 本机 Rust 1.100.1 / cargo / clippy / rustfmt 均就绪；无 `gh` CLI；需用户 push 或提供凭据。
+- 容器 magic 已从 `PCAS` 改为 `PWCK`。
 
 
-- 每个任务完成时 push 到 `passcask`（origin=`https://github.com/vince6799/passCask.git`, 分支 `main`）；本地无凭据时仅 local commit，由用户 push。
+- 每个任务完成时 push 到 `passwdcask`（origin=`https://github.com/vince6799/passwdCask.git`, 分支 `main`）；本地无凭据时仅 local commit，由用户 push。
 - 加密数据仓：`https://github.com/vince6799/caskdb`（要求 private）；默认 vault 路径 `vaults/<vault_id>.cblob`。
 
 ## 0. 执行约定（实现阶段遵守）
@@ -34,9 +35,9 @@
 
 | ID | 任务 | 交付物 | 验收 / 依赖 | 估算 |
 |---|---|---|---|---|
-| T0.1 | 建 workspace | `Cargo.toml`（members: passcask-core / passcask-cli；app 后加）、`rust-toolchain.toml`（stable + rustfmt/clippy）、`.gitignore`、`.editorconfig` | `cargo check` 通过 | 1h |
-| T0.2 | core crate 骨架 | `crates/passcask-core/{Cargo.toml,src/lib.rs}`，模块占位：crypto/format/vault/totp/generator/session/store/sync/remote | `cargo test` 空测试通过 | 1h |
-| T0.3 | CLI crate 骨架 | `crates/passcask-cli/`，`[[bin]] name = "passcask"` | `passcask --version` 输出版本 | 1h |
+| T0.1 | 建 workspace | `Cargo.toml`（members: passwdcask-core / passwdcask-cli；app 后加）、`rust-toolchain.toml`（stable + rustfmt/clippy）、`.gitignore`、`.editorconfig` | `cargo check` 通过 | 1h |
+| T0.2 | core crate 骨架 | `crates/passwdcask-core/{Cargo.toml,src/lib.rs}`，模块占位：crypto/format/vault/totp/generator/session/store/sync/remote | `cargo test` 空测试通过 | 1h |
+| T0.3 | CLI crate 骨架 | `crates/passwdcask-cli/`，`[[bin]] name = "passwdcask"` | `passwdcask --version` 输出版本 | 1h |
 | T0.4 | 质量门禁 | `.cargo/config.toml`（alias）、`deny.toml`、`Makefile`/`justfile`：`check/test/clippy/fmt/audit` | 本地一条命令跑全量检查 | 1.5h |
 | T0.5 | CI | `.github/workflows/ci.yml`：ubuntu/macos/windows 矩阵跑 fmt+clippy+test+deny | PR 上三平台绿 | 1.5h |
 | T0.6 | 基础文档 | `README.md`、`LICENSE`（MIT OR Apache-2.0）、`SECURITY.md`、`docs/DEPENDENCIES.md`、`docs/LIMITATIONS.md` 骨架 | 内容占位齐全 | 1h |
@@ -51,7 +52,7 @@
 | T1.2 | KDF 参数与校准 | `KdfParams{alg,m_kib,t,p,salt}`：serde、合法性上下界（m∈[32MiB,1GiB], t∈[1,10], p∈[1,8]）、`calibrate(target_ms=500)` 基准测试函数；参数非法直接拒绝 | 单测覆盖越界拒绝、序列化往返 | 3h |
 | T1.3 | account_id / Secret Key | `account_id`=16B CSPRNG；`SecretKey::generate()` 20B；`encode()` Crockford Base32 32 字符分组显示；`parse()` 大小写/连字符容错，带校验位? 否（MVP） | 往返 parse(encode)==原值；错误字符拒绝 | 3h |
 | T1.4 | 密钥派生 | `derive_muk(password,&KdfParams,&SecretKey,&account_id)->Muk`；`derive_account_key(&Muk,&account_id)->Ak`；`seal_key/open_key`（用 AK 包裹随机 VK，AAD 绑定） | 同输入派生确定；改任一输入（pw/secret/salt/params）结果不同 | 4h |
-| T1.5 | 已知向量与安全测试 | `tests/crypto_vectors.rs`：HKDF RFC5869 case、XChaCha20-Poly1305 draft 向量、Argon2id 固定参数向量、加解密往返 property test、**逐字节篡改拒绝**、AAD 篡改拒绝、nonce 唯一性（1e5 次）、Debug 不泄漏 | `cargo test -p passcask-core crypto` 全绿 | 5h |
+| T1.5 | 已知向量与安全测试 | `tests/crypto_vectors.rs`：HKDF RFC5869 case、XChaCha20-Poly1305 draft 向量、Argon2id 固定参数向量、加解密往返 property test、**逐字节篡改拒绝**、AAD 篡改拒绝、nonce 唯一性（1e5 次）、Debug 不泄漏 | `cargo test -p passwdcask-core crypto` 全绿 | 5h |
 | T1.6 | 主密码策略 | `crypto/policy.rs`：最小长度 12、常见弱密码黑名单（内嵌 top-2000 小表）、简单评分（长度/字符种类/重复度）；返回 `Weak/Ok(score)` | 单测弱口令被拒、强弱评分区分度 | 2h |
 | T1.7 | 文档 | `docs/CRYPTO.md`：密钥层级图、参数、AAD 约定、内存处理、限制 | 与实现逐条对应 | 3h |
 | T1.8 | 外部复核材料 | `docs/CRYPTO.md` 中「待复核清单」清单化（算法选择理由、威胁对应） | 可选，人工评审用 | 2h |
@@ -63,7 +64,7 @@
 ```jsonc
 // vault-<vaultid>.cblob（远端与本地库都只存此对象）
 {
-  "magic": "PCAS", "format": 1,
+  "magic": "PWCK", "format": 1,
   "account_id": "hex16", "vault_id": "hex16",
   "seq": 3,                                  // 单调递增，防回退
   "kdf": { "alg":"argon2id","m_kib":65536,"t":3,"p":4,"salt":"hex16" },
@@ -111,7 +112,7 @@
 | T5.2 | SQLite schema | `store/db.rs`：`meta(k,v)`、`blobs(vault_id,rev,seq,source,created_at,bytes,PRIMARY KEY(vault_id,rev))`、`sync_state(vault_id,last_rev,last_seq,remote_kind,remote_json,updated_at)`、`attempts`（失败次数/锁定截止）；`PRAGMA user_version` 迁移框架；rusqlite `bundled` | 建库/迁移幂等；重开库数据在 | 4h |
 | T5.3 | 会话与解锁 | `session.rs`：`unlock(password,secret_key,blob)->Session{Ak,Vault,…}`；`lock()` 调用 zeroize；错误计数与退避（5 次失败→延迟 30s 起指数增长，存 DB，重启仍在）；错误信息不带 oracle | 错密码/错 Secret Key 均失败且无差异信息 | 4h |
 | T5.4 | 落盘与读取 | `store/vault_store.rs`：保存新容器（seq 增、原子写入事务）、取最新本地容器、取历史 rev（本地保留最近 10 个 blob）、`delete` 只删本地非远端；写前校验 rev | 写入后立即读回可解；事务失败回滚 | 3h |
-| T5.5 | 设备配置 | `config.rs`：`DeviceConfig{account_id,vault_id,secret_key?（存 OS keychain / 文件 0600 二选一，默认文件 0600）,remotes[]}`；JSON/TOML；路径 `~/.config/passcask/config.toml`；不存主密码 | 无主密码字段；权限 0600 | 2.5h |
+| T5.5 | 设备配置 | `config.rs`：`DeviceConfig{account_id,vault_id,secret_key?（存 OS keychain / 文件 0600 二选一，默认文件 0600）,remotes[]}`；JSON/TOML；路径 `~/.config/passwdcask/config.toml`；不存主密码 | 无主密码字段；权限 0600 | 2.5h |
 | T5.6 | 初始化流程 | `session/init.rs`：`create_vault(password, vault_name)->InitResult{account_id,secret_key,blob,kit}`；写本地 DB、config、Emergency Kit 数据；校验密码强度 | 初始化后可用 Secret Key 重开 | 2.5h |
 
 ## E6 同步引擎（≈24h，P0，里程碑 M2）
@@ -119,7 +120,7 @@
 | ID | 任务 | 交付物 | 验收 / 依赖 | 估算 |
 |---|---|---|---|---|
 | T6.1 | RemoteStore 抽象 | `core/src/remote/mod.rs`：`#[async_trait] trait RemoteStore { head, get, put(base_rev), list_history? }`；`RemoteHead{rev,seq?,modified_at,size}`；`RemoteError{Conflict,NotFound,Auth,Network,RateLimited,Unsupported,Other}` | 对象安全、可 mock | 2h |
-| T6.2 | 远端配置与凭据 | `remote/config.rs`：`RemoteConfig`（LocalFolder{path}/GitHub{owner,repo,path,branch}/WebDAV{url,username}）；凭据只进 keyring（`keyring` crate，service=`passcask`）或 env 回退 `PASSCASK_GITHUB_TOKEN` / `PASSCASK_WEBDAV_PASSWORD`；不写 config 明文 | 配置序列化不含 token；env 回退单测 | 3h |
+| T6.2 | 远端配置与凭据 | `remote/config.rs`：`RemoteConfig`（LocalFolder{path}/GitHub{owner,repo,path,branch}/WebDAV{url,username}）；凭据只进 keyring（`keyring` crate，service=`passwdcask`）或 env 回退 `PASSWDCASK_GITHUB_TOKEN` / `PASSWDCASK_WEBDAV_PASSWORD`；不写 config 明文 | 配置序列化不含 token；env 回退单测 | 3h |
 | T6.3 | 合并算法 | `sync/merge.rs`：`merge(local: &Vault, base: Option<&Vault>, remote: &Vault) -> (Vault, MergeReport)`；规则：item 按 id；同 id 比较 `updated_at`（时钟偏差容忍 ±5min → 判冲突）；`deleted_at` 墓碑优先；真正双改字段级比较出 `conflicts[]` 并保留双份 `conflict_of` 标记字段；结果确定性 | property test：交换 local/remote 结果等价（除冲突标记顺序）；不丢条目 | 6h |
 | T6.4 | 同步流程 | `sync/engine.rs`：`sync_once(&store,&mut session, &dyn RemoteStore) -> SyncOutcome{Added,Updated,Deleted,Conflicts,PulledRev,PushedSeq}`；流程：`head`→本地 last_rev 相等则 no-op→远端 seq<本地 last_seq → `RollbackDetected` 中止→`get`+校验 rev=sha256→`open`→merge→若变更则 `seq+1, prev=旧payload hash` seal→`put(base_rev=head.rev)`；409/Conflict → 重拉重试 ≤3 次后报 `ConflictExhausted`；网络失败保留本地变更待下次 | mock store 全场景测试 | 6h |
 | T6.5 | 回退与篡改检测 | 远端 rev 不符/seq 回退/prev 链断裂（`prev != sha256(上一版 payload)` 且无法取到上一版时仅范围内检查：可选，MVP 检查 seq 单调+rev 匹配），返回明确错误码 | 单测：篡改某字节→失败；seq 回退→`RollbackDetected` | 2h |
@@ -131,18 +132,18 @@
 | ID | 任务 | 交付物 | 验收 / 依赖 | 估算 |
 |---|---|---|---|---|
 | T7.1 | 通用一致性测试 | `core/src/remote/conformance.rs`：对一个 `RemoteStore` 工厂跑 CRUD/条件写冲突/不存在/历史语义 | 后续三实现共用 | 2h |
-| T7.2 | LocalFolderStore | `remote/local_folder.rs`：目录 `passcask/vault-<id>.cblob`；原子写（tmp+rename+fsync）；条件写用 `.lock`（`fs2` 独占锁或 `O_CREAT|O_EXCL`）+ 锁内比对当前 rev==base_rev；rev=sha256(bytes)；`head` 无文件返回 NotFound | 通过 conformance；双进程并发写只有一方成功 | 4h |
+| T7.2 | LocalFolderStore | `remote/local_folder.rs`：目录 `passwdcask/vault-<id>.cblob`；原子写（tmp+rename+fsync）；条件写用 `.lock`（`fs2` 独占锁或 `O_CREAT|O_EXCL`）+ 锁内比对当前 rev==base_rev；rev=sha256(bytes)；`head` 无文件返回 NotFound | 通过 conformance；双进程并发写只有一方成功 | 4h |
 | T7.3 | GitHubStore | `remote/github.rs`：细粒度 PAT；`GET /repos/{o}/{r}/contents/{path}?ref={branch}`（返回 sha 作 rev）；`PUT` 带 `sha`=base_rev（**条件写**）；>1MB 时走 Git Data API（POST /git/blobs → ref 校验 → trees → commits → PATCH ref，ref 更新前二次校验 head，冲突返回 Conflict）；错误映射（401/403→Auth，404→NotFound，409/422→Conflict，429→RateLimited 读 Retry-After）；指数退避重试 3 次；支持自定义 API base（便于 mock / GHE）；`default_preset()`：owner=`vince6799`, repo=`caskdb`, branch=`main`, path=`vaults/<vault_id>.cblob` | 基于 `wiremock` 的离线集成测试覆盖：首次写、条件写冲突、大文件路径、重试 | 6h |
 | T7.4 | WebDavStore | `remote/webdav.rs`：`HEAD/PROPFIND/GET/PUT`；ETag 作 rev；`PUT` 带 `If-Match: <etag>`（新建用 `If-None-Match: *`）；`MKCOL` 建目录；Basic Auth；301/307 重定向处理；错误映射 | `wiremock` 离线测试覆盖条件写/ETag 变化/404 | 4h |
 
-## E8 CLI `passcask`（≈20h，P0，里程碑 M3）
+## E8 CLI `passwdcask`（≈20h，P0，里程碑 M3）
 
-> 所有命令：主密码从 tty 无回显输入（`rpassword`，env `PASSCASK_PASSWORD` 仅在显式 `--allow-env-password` 时可用）；Secret Key 默认读 config；`--json` 输出机器可读；`--home <dir>` 隔离测试。
+> 所有命令：主密码从 tty 无回显输入（`rpassword`，env `PASSWDCASK_PASSWORD` 仅在显式 `--allow-env-password` 时可用）；Secret Key 默认读 config；`--json` 输出机器可读；`--home <dir>` 隔离测试。
 
 | ID | 任务 | 交付物 | 验收 / 依赖 | 估算 |
 |---|---|---|---|---|
-| T8.1 | 参数框架与全局配置 | `cli/src/main.rs`：clap derive，全局 `--home/--json/--verbose`，退出码约定（0 ok / 2 usage / 3 auth / 4 conflict / 5 network）；错误输出不泄漏密钥 | `passcask --help` 全命令可读 | 2h |
-| T8.2 | init + emergency-kit | `init`（交互主密码两次+强度校验+生成 Secret Key 展示并要求输入确认"已保存"→写 kit 文件 `passcask-emergency-kit-<vault>.txt`+`.html`）；`emergency-kit` 重新导出（需解锁） | 脚本化（stdin/flag）可测；kit 含 account_id/secret/恢复步骤/不含主密码 | 4h |
+| T8.1 | 参数框架与全局配置 | `cli/src/main.rs`：clap derive，全局 `--home/--json/--verbose`，退出码约定（0 ok / 2 usage / 3 auth / 4 conflict / 5 network）；错误输出不泄漏密钥 | `passwdcask --help` 全命令可读 | 2h |
+| T8.2 | init + emergency-kit | `init`（交互主密码两次+强度校验+生成 Secret Key 展示并要求输入确认"已保存"→写 kit 文件 `passwdcask-emergency-kit-<vault>.txt`+`.html`）；`emergency-kit` 重新导出（需解锁） | 脚本化（stdin/flag）可测；kit 含 account_id/secret/恢复步骤/不含主密码 | 4h |
 | T8.3 | CRUD | `list`（分类/标签/搜索过滤，默认隐藏 concealed）、`show <id|title>`（默认掩码，`--reveal` 才显示）、`add`（`--category/--title/--field name=kind:value` 可多次，含 `--generate`）、`edit`、`rm`（软删 tombstone）、`search` | 每条命令测试：增删查改+软删在 list 不可见但导出可见 | 5h |
 | T8.4 | gen / totp | `gen [--preset|--len ...]` 输出明文到 stdout（可 `--copy` 调 arboard 并 10s 后清除，尽力而为）；`totp <item>` 显示 code+剩余秒（非交互每 1s 刷新或 `--once`） | 单测+手工验证 | 2h |
 | T8.5 | 同步与远端配置 | `config remote add --kind local|github|webdav ...`、`config remote list/rm`、`sync [--remote <name>] [--dry-run]` 输出 merge report 表；冲突时非 0 退出码并列出冲突条目 | 两个 home 目录指向同一本地远端目录完成双向同步测试 | 4h |
@@ -154,7 +155,7 @@
 | ID | 任务 | 交付物 | 验收 / 依赖 | 估算 |
 |---|---|---|---|---|
 | T9.1 | 生成器 | `core/src/kit.rs`：`render_text(account_id, secret_key, vault_info, remote_hint)`、`render_html()`（自包含、可打印、无外链）；包含：Secret Key（4 组展示 → 8 组）、account_id、恢复步骤、警告（不存主密码、别放邮箱同目录） | 内容固定模板可快照测试 | 2h |
-| T9.2 | 恢复验证 | 新 home 仅有 kit + 远端 blob → `passcask init --restore` 或 `passcask unlock` 指定 kit 导入后能解密全部条目 | e2e 测试：全新目录恢复成功 | 2h |
+| T9.2 | 恢复验证 | 新 home 仅有 kit + 远端 blob → `passwdcask init --restore` 或 `passwdcask unlock` 指定 kit 导入后能解密全部条目 | e2e 测试：全新目录恢复成功 | 2h |
 
 ## E10 GUI（Tauri 2 + React + TS，≈30h，P0，里程碑 M4）
 
@@ -162,7 +163,7 @@
 
 | ID | 任务 | 交付物 | 验收 / 依赖 | 估算 |
 |---|---|---|---|---|
-| T10.1 | 脚手架 | `apps/passcask-app/`：Tauri 2 + Vite + React + TS；`src-tauri` 依赖 core；commmand 层文件；capabilities 最小权限（clipboard/dialog/fs 仅 scoped）；CSP | `cargo tauri dev` 起窗口 | 3h |
+| T10.1 | 脚手架 | `apps/passwdcask-app/`：Tauri 2 + Vite + React + TS；`src-tauri` 依赖 core；commmand 层文件；capabilities 最小权限（clipboard/dialog/fs 仅 scoped）；CSP | `cargo tauri dev` 起窗口 | 3h |
 | T10.2 | IPC 接口层 | `src-tauri/src/commands.rs`：`init_vault/unlock/lock/status/list_items/get_item/save_item/delete_item/generate/totp_now/sync_now/set_remote/test_remote/export_kit/copy_field/reveal_field/remote_list/restore_rev`；错误码 → 前端可读结构 `{code,message}`；会话状态 `Mutex<Option<Session>>` | TS 侧类型自动生成（specta 或手写 d.ts 同步） | 4h |
 | T10.3 | 首次运行向导 | 解锁前引导：创建 vault（主密码+强度条+确认）→ 展示 Secret Key + 强提示 + 下载 Emergency Kit（弹保存对话框）→ 勾选已保存 → 进入 | 全流程可走通 | 4h |
 | T10.4 | 解锁页 | 主密码输入 + Secret Key（默认预填设备配置，可切"使用其他 vault"）；失败退避倒计时；锁定后回此页 | 错密码显示延迟；成功进主界面 | 2.5h |
@@ -179,7 +180,7 @@
 
 | ID | 任务 | 交付物 | 验收 / 依赖 | 估算 |
 |---|---|---|---|---|
-| T11.1 | 应用标识与图标 | 统一 bundle id `app.passcask.{desktop,ios,android}`、版本 0.1.0；由一份 SVG 生成全平台图标/启动图 | 各平台图标尺寸齐全 | 2h |
+| T11.1 | 应用标识与图标 | 统一 bundle id `app.passwdcask.{desktop,ios,android}`、版本 0.1.0；由一份 SVG 生成全平台图标/启动图 | 各平台图标尺寸齐全 | 2h |
 | T11.2 | 桌面三端构建 | `tauri.conf.json` bundle 配置；GitHub Actions `release.yml`（tag 触发）：macos(dmg, universal)、windows(msi)、linux(AppImage+deb)；产 sha256 清单 | 三端产物可下载并启动 | 5h |
 | T11.3 | Android | `tauri android init`；minSdk、权限清单（仅网络+文件选择所需）；debug/release apk 签名文档（keystore 不入库）；本地构建成功 | apk 在模拟器/真机装上，能解锁+同步+复制 | 5h |
 | T11.4 | iOS | `tauri ios init`；Xcode 项目配置、Info.plist、最低 iOS 版本；**如实说明：TestFlight/真机安装需 Apple Developer 账号与证书，若无账号则交付可编译工程 + xcodebuild 模拟器运行** | 模拟器可运行；有账号时出 ipa 流程文档 | 5h |

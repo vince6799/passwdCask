@@ -1,18 +1,18 @@
 [package]
-name = "passcask-cli"
+name = "passwdcask-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Command-line interface for passCask"
+description = "Command-line interface for passwdCask"
 
 [[bin]]
-name = "passcask"
+name = "passwdcask"
 path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-passcask-core = { path = "../passcask-core" }
+passwdcask-core = { path = "../passwdcask-core" }

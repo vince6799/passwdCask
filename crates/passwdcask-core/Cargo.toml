@@ -1,12 +1,12 @@
 [package]
-name = "passcask-core"
+name = "passwdcask-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Core library for passCask: zero-knowledge password vault (crypto, format, sync)"
+description = "Core library for passwdCask: zero-knowledge password vault (crypto, format, sync)"
 
 [dependencies]
 secrecy.workspace = true
