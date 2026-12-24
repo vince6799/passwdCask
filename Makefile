@@ -24,6 +24,7 @@ run-cli:
 	cargo run -p passwdcask-cli --bin passwdcask -- --help
 
 install-pi-ext:
-	mkdir -p $(HOME)/.pi/agent/extensions
-	cp scripts/pi/afp-status.ts $(HOME)/.pi/agent/extensions/afp-status.ts
-	@echo "installed -> $(HOME)/.pi/agent/extensions/afp-status.ts ; run /reload in pi"
+	bash scripts/install-pi-ext.sh
+
+uninstall-pi-ext:
+	bash scripts/install-pi-ext.sh --uninstall

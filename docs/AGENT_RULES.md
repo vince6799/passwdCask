@@ -15,7 +15,8 @@
 ## 1. AFP 监控规则
 
 - **监控对象**：Agent Plan Personal（`tier=small`）的 **5 小时窗口 AFP**（任务节奏），**同时看 weekly 窗口**（周期上限保护：weekly 一旦耗尽，即使 5h 还有余量也无法调用）。
-- **状态栏显示**：pi 扩展 `scripts/pi/afp-status.ts`（已装到 `~/.pi/agent/extensions/afp-status.ts`）在 footer 实时显示 `AFP 5h X% · wk Y% [soft|hard]`，在 session_start/turn_end/agent_settled/tool_execution_end 与每 60s 自动刷新（只读 arkcli，不消耗模型额度）；`/afp` 可强制刷新并查看明细。状态栏仅作提示，**停工判定仍以 `scripts/afp.sh` exit code 为准**。
+- **状态栏显示**：pi 扩展 `scripts/pi/afp-status.ts` 在 footer 实时显示 `AFP 5h X% (used/total) · wk Y% [soft|hard]`，在 session_start/turn_end/agent_settled/tool_execution_end 与每 60s 自动刷新（只读 arkcli，不消耗模型额度）；`/afp` 可强制刷新并查看明细。状态栏仅作提示，**停工判定仍以 `scripts/afp.sh` exit code 为准**。
+- **安装（换机器时）**：`scripts/install-pi-ext.sh`（默认 global `~/.pi/agent/extensions/afp-status.ts`，可选 `--symlink` / `--project` / `--uninstall`；`make install-pi-ext` 等价）→ 在 pi 里 `/reload`；细节见脚本 `--help`。
 - **查询命令**（脚本已封装，直接调用即可）：
   ```bash
   bash scripts/afp.sh
