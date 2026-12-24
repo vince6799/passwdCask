@@ -5,6 +5,18 @@
 >
 > 估算：P0 总计 ≈ 150–180 h（约 4–5 周单人；若按 3 周冲刺，需砍掉标 `P2` 的任务）。
 
+## 进度
+
+| Epic | 状态 | 备注 |
+|---|---|---|
+| E0 仓库与工程基线 | ✅ 2026-12-24（commit 73f3f37） | 等用户 push 到 origin（本地无 GitHub 凭据） |
+| E1 密码学密钥体系 | ⏳ 待确认默认决策后开工 | — |
+
+### 已知环境事実
+- 代码仓 `vince6799/passCask` 当前为空（public, main），`caskdb` API 404（私有或未建）。
+- 本机 Rust 1.100.1 / cargo / clippy / rustfmt 均就绪；无 `gh` CLI；需用户 push 或提供凭据。
+
+
 - 每个任务完成时 push 到 `passcask`（origin=`https://github.com/vince6799/passCask.git`, 分支 `main`）；本地无凭据时仅 local commit，由用户 push。
 - 加密数据仓：`https://github.com/vince6799/caskdb`（要求 private）；默认 vault 路径 `vaults/<vault_id>.cblob`。
 
