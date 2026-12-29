@@ -135,6 +135,19 @@ impl TotpConfig {
         )
     }
 
+    /// Snapshot the current code and countdown at `now_secs` (Unix seconds).
+    ///
+    /// `remaining` is in `1..=period` (at an exact period boundary a full new
+    /// period remains).
+    pub fn totp_view(&self, now_secs: u64) -> TotpView {
+        let elapsed = now_secs % self.period;
+        TotpView {
+            code: self.totp_code(now_secs),
+            remaining: self.period - elapsed,
+            period: self.period,
+        }
+    }
+
     fn from_parts(
         secret: Vec<u8>,
         digits: u8,
@@ -161,6 +174,29 @@ pub struct OtpauthUri {
     pub account: String,
     /// Parsed TOTP parameters.
     pub config: TotpConfig,
+}
+
+/// Snapshot of a TOTP code and countdown at a given time.
+///
+/// `Debug` redacts `code` because a TOTP code is a short-lived credential.
+#[derive(Clone, PartialEq, Eq)]
+pub struct TotpView {
+    /// Zero-padded current code (`digits` characters).
+    pub code: String,
+    /// Seconds remaining until the code rolls over (`1..=period`).
+    pub remaining: u64,
+    /// Period in seconds.
+    pub period: u64,
+}
+
+impl fmt::Debug for TotpView {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TotpView")
+            .field("code", &"[REDACTED]")
+            .field("remaining", &self.remaining)
+            .field("period", &self.period)
+            .finish()
+    }
 }
 
 /// Errors from TOTP URI parsing, Base32 decoding and config validation.
@@ -393,71 +429,91 @@ pub fn parse_otpauth_uri(input: &str) -> Result<OtpauthUri, TotpError> {
         return Err(TotpError::InvalidUri("missing account in label".into()));
     }
 
+    let params = match query {
+        Some(query) => parse_query_params(query)?,
+        None => {
+            return Err(TotpError::InvalidUri(
+                "missing required secret parameter".into(),
+            ))
+        }
+    };
+    let issuer = params.issuer.or(label_issuer);
+
+    Ok(OtpauthUri {
+        issuer,
+        account,
+        config: params.config,
+    })
+}
+
+struct QueryParams {
+    issuer: Option<String>,
+    config: TotpConfig,
+}
+
+fn parse_query_params(query: &str) -> Result<QueryParams, TotpError> {
+    if query.contains('#') {
+        return Err(TotpError::InvalidUri("fragments are not supported".into()));
+    }
     let mut secret_param: Option<String> = None;
     let mut issuer_param: Option<String> = None;
     let mut digits: Option<u8> = None;
     let mut period: Option<u64> = None;
     let mut algorithm: Option<TotpAlgorithm> = None;
 
-    if let Some(query) = query {
-        if query.contains('#') {
-            return Err(TotpError::InvalidUri("fragments are not supported".into()));
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
         }
-        for pair in query.split('&') {
-            if pair.is_empty() {
-                continue;
-            }
-            let (key_raw, value_raw) = match pair.split_once('=') {
-                Some((key, value)) => (key, value),
-                None => (pair, ""),
-            };
-            let key = percent_decode(key_raw, true)
-                .map_err(|e| TotpError::InvalidParameter(format!("invalid key encoding: {e}")))?
-                .to_ascii_lowercase();
-            let value = percent_decode(value_raw, true).map_err(|e| {
-                TotpError::InvalidParameter(format!("{key}: invalid encoding: {e}"))
-            })?;
+        let (key_raw, value_raw) = match pair.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (pair, ""),
+        };
+        let key = percent_decode(key_raw, true)
+            .map_err(|e| TotpError::InvalidParameter(format!("invalid key encoding: {e}")))?
+            .to_ascii_lowercase();
+        let value = percent_decode(value_raw, true)
+            .map_err(|e| TotpError::InvalidParameter(format!("{key}: invalid encoding: {e}")))?;
 
-            match key.as_str() {
-                "secret" => {
-                    if secret_param.is_some() {
-                        return Err(TotpError::InvalidParameter("duplicate secret".into()));
-                    }
-                    secret_param = Some(value);
+        match key.as_str() {
+            "secret" => {
+                if secret_param.is_some() {
+                    return Err(TotpError::InvalidParameter("duplicate secret".into()));
                 }
-                "issuer" => {
-                    if issuer_param.is_some() {
-                        return Err(TotpError::InvalidParameter("duplicate issuer".into()));
-                    }
-                    issuer_param = Some(value);
+                secret_param = Some(value);
+            }
+            "issuer" => {
+                if issuer_param.is_some() {
+                    return Err(TotpError::InvalidParameter("duplicate issuer".into()));
                 }
-                "digits" => {
-                    if digits.is_some() {
-                        return Err(TotpError::InvalidParameter("duplicate digits".into()));
-                    }
-                    let parsed: u8 = value.trim().parse().map_err(|_| {
-                        TotpError::InvalidParameter("digits is not a valid number".into())
-                    })?;
-                    digits = Some(parsed);
+                issuer_param = Some(value);
+            }
+            "digits" => {
+                if digits.is_some() {
+                    return Err(TotpError::InvalidParameter("duplicate digits".into()));
                 }
-                "period" => {
-                    if period.is_some() {
-                        return Err(TotpError::InvalidParameter("duplicate period".into()));
-                    }
-                    let parsed: u64 = value.trim().parse().map_err(|_| {
-                        TotpError::InvalidParameter("period is not a valid number".into())
-                    })?;
-                    period = Some(parsed);
+                let parsed: u8 = value.trim().parse().map_err(|_| {
+                    TotpError::InvalidParameter("digits is not a valid number".into())
+                })?;
+                digits = Some(parsed);
+            }
+            "period" => {
+                if period.is_some() {
+                    return Err(TotpError::InvalidParameter("duplicate period".into()));
                 }
-                "algorithm" => {
-                    if algorithm.is_some() {
-                        return Err(TotpError::InvalidParameter("duplicate algorithm".into()));
-                    }
-                    algorithm = Some(TotpAlgorithm::parse_otpauth(&value)?);
+                let parsed: u64 = value.trim().parse().map_err(|_| {
+                    TotpError::InvalidParameter("period is not a valid number".into())
+                })?;
+                period = Some(parsed);
+            }
+            "algorithm" => {
+                if algorithm.is_some() {
+                    return Err(TotpError::InvalidParameter("duplicate algorithm".into()));
                 }
-                _ => {
-                    // Unknown parameters are ignored for forward compatibility.
-                }
+                algorithm = Some(TotpAlgorithm::parse_otpauth(&value)?);
+            }
+            _ => {
+                // Unknown parameters are ignored for forward compatibility.
             }
         }
     }
@@ -471,19 +527,38 @@ pub fn parse_otpauth_uri(input: &str) -> Result<OtpauthUri, TotpError> {
         period.unwrap_or(DEFAULT_PERIOD),
         algorithm.unwrap_or_default(),
     )?;
-
     let issuer = issuer_param
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or(label_issuer);
+        .map(str::to_string);
+    Ok(QueryParams { issuer, config })
+}
 
-    Ok(OtpauthUri {
-        issuer,
-        account,
-        config,
-    })
+/// Parse a stored TOTP field value into a [`TotpConfig`].
+///
+/// Accepted formats:
+/// - full `otpauth://totp/...` URI (parsed via [`parse_otpauth_uri`]);
+/// - `key=value&...` query-style parameters (same parameters as the URI query:
+///   required `secret`, optional `digits`/`period`/`algorithm`/`issuer`;
+///   a leading `?` is tolerated).
+///
+/// Unknown parameters are ignored; duplicate known parameters are rejected.
+pub fn from_field_value(value: &str) -> Result<TotpConfig, TotpError> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(TotpError::InvalidParameter("empty TOTP field value".into()));
+    }
+    if strip_prefix_ignore_ascii_case(trimmed, "otpauth://").is_some() {
+        return Ok(parse_otpauth_uri(trimmed)?.config);
+    }
+    let query = trimmed.strip_prefix('?').unwrap_or(trimmed);
+    if query.contains("://") {
+        return Err(TotpError::InvalidUri(
+            "expected otpauth:// URI or key=value parameters".into(),
+        ));
+    }
+    Ok(parse_query_params(query)?.config)
 }
 
 fn strip_prefix_ignore_ascii_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
@@ -1047,5 +1122,144 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parsed.config.totp_code(59), "94287082");
+    }
+
+    #[test]
+    fn from_field_value_parses_uri_and_kv_forms() {
+        let uri_val = format!(
+            "otpauth://totp/Example:alice?secret={RFC_SECRET}&digits=8&period=30&algorithm=SHA256&issuer=Example"
+        );
+        let cfg_uri = from_field_value(&uri_val).unwrap();
+        let cfg_direct = TotpConfig::new(rfc_secret_bytes(), 8, 30, TotpAlgorithm::Sha256).unwrap();
+        assert_eq!(cfg_uri, cfg_direct);
+        let cfg_upper = from_field_value(&format!(
+            "  {}  ",
+            uri_val.replace("otpauth://", "OTPAUTH://")
+        ))
+        .unwrap();
+        assert_eq!(cfg_upper, cfg_direct);
+
+        let kv = "secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&period=30&algorithm=SHA1&issuer=Example";
+        let cfg = from_field_value(kv).unwrap();
+        assert_eq!(cfg.totp_code(59), "94287082");
+        assert_eq!(cfg.digits(), 8);
+        assert_eq!(cfg.period(), 30);
+        assert_eq!(cfg.algorithm(), TotpAlgorithm::Sha1);
+        assert_eq!(from_field_value(&format!("?{kv}")).unwrap(), cfg);
+
+        let messy = "secret=gezd gnbv gy3t qojq gezd gnbv gy3t qojq&digits=8&future_param=ignored";
+        let cfg = from_field_value(messy).unwrap();
+        assert_eq!(cfg.totp_code(59), "94287082");
+
+        let cfg = from_field_value(&format!("secret={RFC_SECRET}")).unwrap();
+        assert_eq!(cfg.digits(), DEFAULT_DIGITS);
+        assert_eq!(cfg.period(), DEFAULT_PERIOD);
+        assert_eq!(cfg.algorithm(), TotpAlgorithm::Sha1);
+        assert_eq!(cfg.secret(), rfc_secret_bytes());
+    }
+
+    #[test]
+    fn from_field_value_rejects_invalid_values() {
+        for empty in ["", "   ", "\n\t"] {
+            assert!(
+                matches!(from_field_value(empty), Err(TotpError::InvalidParameter(_))),
+                "{empty:?}"
+            );
+        }
+        assert!(matches!(
+            from_field_value("https://example.invalid/x?secret=JBSWY3DPEHPK3PXP"),
+            Err(TotpError::InvalidUri(_))
+        ));
+        assert!(matches!(
+            from_field_value("digits=6"),
+            Err(TotpError::InvalidUri(_))
+        ));
+        assert!(matches!(
+            from_field_value("not a field"),
+            Err(TotpError::InvalidUri(_))
+        ));
+        assert_eq!(
+            from_field_value("secret="),
+            Err(TotpError::InvalidSecret("secret is empty".into()))
+        );
+        assert!(matches!(
+            from_field_value("secret=JBSWY3DPEHPK3PXP&secret=JBSWY3DPEHPK3PXP"),
+            Err(TotpError::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            from_field_value("secret=NOT-BASE32!&digits=6"),
+            Err(TotpError::InvalidBase32(_))
+        ));
+        assert_eq!(
+            from_field_value("secret=JBSWY3DPEHPK3PXP&digits=7"),
+            Err(TotpError::InvalidDigits(7))
+        );
+        assert!(matches!(
+            from_field_value("otpauth://hotp/alice?secret=JBSWY3DPEHPK3PXP"),
+            Err(TotpError::InvalidUri(_))
+        ));
+        assert!(matches!(
+            from_field_value("secret=JBSWY3DPEHPK3PXP#fragment"),
+            Err(TotpError::InvalidUri(_))
+        ));
+    }
+
+    #[test]
+    fn totp_view_reports_code_remaining_and_period_at_boundaries() {
+        let cfg =
+            TotpConfig::new(b"12345678901234567890".to_vec(), 6, 30, TotpAlgorithm::Sha1).unwrap();
+
+        let v0 = cfg.totp_view(0);
+        assert_eq!(v0.code, "755224");
+        assert_eq!(v0.remaining, 30);
+        assert_eq!(v0.period, 30);
+
+        let v1 = cfg.totp_view(1);
+        assert_eq!(v1.code, "755224");
+        assert_eq!(v1.remaining, 29);
+
+        let v29 = cfg.totp_view(29);
+        assert_eq!(v29.code, "755224");
+        assert_eq!(v29.remaining, 1);
+
+        let v30 = cfg.totp_view(30);
+        assert_eq!(v30.code, "287082");
+        assert_eq!(v30.remaining, 30);
+        assert_eq!(v30.code, cfg.totp_code(30));
+
+        let v31 = cfg.totp_view(31);
+        assert_eq!(v31.remaining, 29);
+        assert_eq!(v31.code, v30.code);
+
+        for t in [0u64, 1, 14, 15, 29, 30, 31, 59, 60, 1_111_111_109] {
+            let view = cfg.totp_view(t);
+            assert_eq!(view.code, cfg.totp_code(t), "t={t}");
+            assert!((1..=30).contains(&view.remaining), "t={t}");
+            assert_eq!((t % 30) + view.remaining, 30, "t={t}");
+            assert_eq!(view.period, 30);
+        }
+
+        let cfg60 =
+            TotpConfig::new(b"12345678901234567890".to_vec(), 8, 60, TotpAlgorithm::Sha1).unwrap();
+        let v59 = cfg60.totp_view(59);
+        assert_eq!(v59.code, "84755224");
+        assert_eq!(v59.remaining, 1);
+        assert_eq!(v59.period, 60);
+        let v60 = cfg60.totp_view(60);
+        assert_eq!(v60.code, "94287082");
+        assert_eq!(v60.remaining, 60);
+        assert_eq!(v60.period, 60);
+    }
+
+    #[test]
+    fn totp_view_debug_redacts_code() {
+        let cfg =
+            TotpConfig::new(b"12345678901234567890".to_vec(), 6, 30, TotpAlgorithm::Sha1).unwrap();
+        let view = cfg.totp_view(0);
+        let dbg = format!("{view:?}");
+        assert!(dbg.contains("REDACTED"), "{dbg}");
+        assert!(!dbg.contains("755224"), "{dbg}");
+        assert!(dbg.contains("remaining"), "{dbg}");
+        assert!(dbg.contains("period"), "{dbg}");
     }
 }
