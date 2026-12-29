@@ -24,6 +24,11 @@ pub const SYMBOL_CHARS: &str = "!#$%&()*+,-./:;<=>?@[]^_{|}~";
 /// `exclude_ambiguous` is enabled (`I`, `l`, `1`, `O`, `0`).
 pub const AMBIGUOUS_CHARS: &str = "Il1O0";
 
+/// Minimum PIN length.
+pub const MIN_PIN_LEN: usize = 4;
+/// Maximum PIN length.
+pub const MAX_PIN_LEN: usize = 12;
+
 /// Minimum passphrase word count.
 pub const MIN_PASSPHRASE_WORDS: usize = 1;
 /// Maximum passphrase word count.
@@ -154,15 +159,25 @@ impl PasswordPolicy {
         }
     }
 
-    /// PIN preset: 6 digits, digits only, keeps `0`/`1` (no ambiguous filtering),
-    /// no per-class requirement.
-    pub fn pin_preset() -> Self {
+    /// Policy for PIN mode with the requested length.
+    ///
+    /// Switching the generator to PIN mode overrides password-only toggles:
+    /// digits only, keeps `0`/`1` (`exclude_ambiguous = false`), and clears
+    /// `require_each` (single charset, so the requirement is trivial and must
+    /// not conflict with the exclusion option). Use [`pin`] to generate.
+    pub fn pin_policy(len: usize) -> Self {
         Self {
-            len: PIN_LENGTH,
+            len,
             charsets: Charsets::DIGITS_ONLY,
             exclude_ambiguous: false,
             require_each: false,
         }
+    }
+
+    /// PIN preset: 6 digits, digits only, keeps `0`/`1` (no ambiguous filtering),
+    /// no per-class requirement.
+    pub fn pin_preset() -> Self {
+        Self::pin_policy(PIN_LENGTH)
     }
 
     /// Compatibility preset: 16 characters, lowercase + uppercase + digits, no
@@ -314,6 +329,97 @@ fn capitalize_word(word: &str) -> String {
     }
 }
 
+/// Estimate the entropy in bits of a password produced by [`random_password`]
+/// under `policy`.
+///
+/// - Returns `0.0` when the policy is invalid or no valid password exists.
+/// - Without `require_each`: `len * log2(A)`, where `A` is the size of the union
+///   of effective enabled charsets.
+/// - With `require_each`: `log2(N)` where `N` is the exact number of length-`len`
+///   passwords over that alphabet containing at least one character from every
+///   effective charset (inclusion-exclusion, evaluated in the log domain to
+///   avoid overflow). This is exact for the distribution of
+///   [`random_password`] (uniform over valid passwords).
+///
+/// Intended for UI strength meters and documentation; it measures the entropy
+/// of the generator output, not of a user-chosen password (see
+/// `crate::crypto::policy::assess_password` for the latter).
+pub fn estimate_entropy_bits(policy: &PasswordPolicy) -> f64 {
+    if policy.validate().is_err() {
+        return 0.0;
+    }
+    let sets = policy.charsets.effective_sets(policy.exclude_ambiguous);
+    let sizes: Vec<f64> = sets.iter().map(|set| set.len() as f64).collect();
+    let alphabet: f64 = sizes.iter().sum();
+    let len = policy.len as f64;
+    if alphabet <= 0.0 || len <= 0.0 {
+        return 0.0;
+    }
+    if !policy.require_each {
+        return len * alphabet.log2();
+    }
+
+    let k = sizes.len();
+    let max_ln = len * alphabet.ln();
+    let mut scaled = 0.0f64;
+    for mask in 0u32..(1u32 << k) {
+        let mut excluded = 0.0f64;
+        let mut bits = 0u32;
+        for (index, size) in sizes.iter().enumerate() {
+            if mask & (1 << index) != 0 {
+                excluded += *size;
+                bits += 1;
+            }
+        }
+        let base = alphabet - excluded;
+        if base <= 0.0 {
+            continue;
+        }
+        let term = (len * base.ln() - max_ln).exp();
+        if bits % 2 == 0 {
+            scaled += term;
+        } else {
+            scaled -= term;
+        }
+    }
+    if scaled <= 0.0 || !scaled.is_finite() {
+        return 0.0;
+    }
+    (max_ln + scaled.ln()) / std::f64::consts::LN_2
+}
+
+/// Estimate the entropy in bits of a passphrase produced by [`passphrase`].
+///
+/// `count * log2(7776)` plus `log2(10)` when `add_number` is true. Returns
+/// `0.0` for `count == 0` (invalid).
+pub fn estimate_passphrase_entropy_bits(count: usize, add_number: bool) -> f64 {
+    if count == 0 {
+        return 0.0;
+    }
+    let mut bits = count as f64 * (EFF_LARGE_WORD_COUNT as f64).log2();
+    if add_number {
+        bits += 10f64.log2();
+    }
+    bits
+}
+
+/// Generate a random numeric PIN of `len` digits (`0-9`).
+///
+/// Length must be in `MIN_PIN_LEN..=MAX_PIN_LEN`. Digits are sampled uniformly
+/// with OS CSPRNG rejection sampling (no modulo bias) and include `0`/`1`
+/// (ambiguous filtering is intentionally disabled for PIN mode; see
+/// [`PasswordPolicy::pin_policy`]).
+pub fn pin(len: usize) -> Result<String, GeneratorError> {
+    if !(MIN_PIN_LEN..=MAX_PIN_LEN).contains(&len) {
+        return Err(GeneratorError::PinLengthOutOfRange {
+            len,
+            min: MIN_PIN_LEN,
+            max: MAX_PIN_LEN,
+        });
+    }
+    random_password(&PasswordPolicy::pin_policy(len))
+}
+
 /// Buffered OS-CSPRNG byte stream to avoid one syscall per random byte.
 struct RandomStream {
     buf: [u8; 256],
@@ -417,6 +523,16 @@ pub enum GeneratorError {
     #[error("invalid passphrase separator (must be non-empty, no control chars, max {max} bytes)")]
     InvalidSeparator {
         /// Maximum allowed separator length in bytes.
+        max: usize,
+    },
+    /// PIN length is outside the supported bounds.
+    #[error("PIN length {len} is outside [{min}, {max}]")]
+    PinLengthOutOfRange {
+        /// Requested PIN length.
+        len: usize,
+        /// Minimum allowed PIN length.
+        min: usize,
+        /// Maximum allowed PIN length.
         max: usize,
     },
 }
@@ -890,5 +1006,256 @@ mod tests {
         assert_eq!(capitalize_word("abacus"), "Abacus");
         assert_eq!(capitalize_word("drop-down"), "Drop-down");
         assert_eq!(capitalize_word(""), "");
+    }
+
+    #[test]
+    fn estimate_entropy_bits_matches_known_cases() {
+        // No per-class requirement: len * log2(alphabet size).
+        let policy = PasswordPolicy {
+            len: 10,
+            charsets: Charsets::ALL,
+            exclude_ambiguous: false,
+            require_each: false,
+        };
+        let expected = 10.0 * 90f64.log2();
+        let got = estimate_entropy_bits(&policy);
+        assert!(
+            (got - expected).abs() < 1e-9,
+            "got {got}, expected {expected}"
+        );
+
+        // Single charset: requirement adds no information.
+        let policy = PasswordPolicy {
+            len: 4,
+            charsets: Charsets::DIGITS_ONLY,
+            exclude_ambiguous: true,
+            require_each: true,
+        };
+        assert!((estimate_entropy_bits(&policy) - 12.0).abs() < 1e-9);
+
+        // Two sets, len 2, require both: valid strings count = 36^2 - 10^2 - 26^2 = 520.
+        let policy = PasswordPolicy {
+            len: 2,
+            charsets: Charsets::new(true, false, true, false),
+            exclude_ambiguous: false,
+            require_each: true,
+        };
+        let expected = 520f64.log2();
+        let got = estimate_entropy_bits(&policy);
+        assert!(
+            (got - expected).abs() < 1e-9,
+            "got {got}, expected {expected}"
+        );
+
+        // Four sets, len 4, require all: 4! * 26 * 26 * 10 * 28 valid strings.
+        let policy = PasswordPolicy {
+            len: 4,
+            charsets: Charsets::ALL,
+            exclude_ambiguous: false,
+            require_each: true,
+        };
+        let valid: f64 = 24.0 * 26.0 * 26.0 * 10.0 * 28.0;
+        let expected = valid.log2();
+        let got = estimate_entropy_bits(&policy);
+        assert!(
+            (got - expected).abs() < 1e-9,
+            "got {got}, expected {expected}"
+        );
+
+        // Default preset (20 chars, require all, ambiguous excluded).
+        let got = estimate_entropy_bits(&PasswordPolicy::default_preset());
+        assert!(
+            (got - 127.968_648_485_142_24).abs() < 1e-6,
+            "default preset entropy {got}"
+        );
+    }
+
+    #[test]
+    fn estimate_entropy_bits_invalid_policies_and_relations() {
+        let invalid_no_sets = PasswordPolicy {
+            len: 10,
+            charsets: Charsets::new(false, false, false, false),
+            exclude_ambiguous: false,
+            require_each: false,
+        };
+        assert_eq!(estimate_entropy_bits(&invalid_no_sets), 0.0);
+
+        let invalid_len = PasswordPolicy {
+            len: 0,
+            charsets: Charsets::ALL,
+            exclude_ambiguous: false,
+            require_each: false,
+        };
+        assert_eq!(estimate_entropy_bits(&invalid_len), 0.0);
+
+        let invalid_require = PasswordPolicy {
+            len: 2,
+            charsets: Charsets::ALL,
+            exclude_ambiguous: false,
+            require_each: true,
+        };
+        assert_eq!(estimate_entropy_bits(&invalid_require), 0.0);
+
+        // require_each cannot increase entropy; longer passwords increase it;
+        // excluding ambiguous chars cannot increase entropy.
+        let base = PasswordPolicy {
+            len: 12,
+            charsets: Charsets::ALL,
+            exclude_ambiguous: false,
+            require_each: false,
+        };
+        let constrained = PasswordPolicy {
+            require_each: true,
+            ..base.clone()
+        };
+        let longer = PasswordPolicy {
+            len: 16,
+            ..base.clone()
+        };
+        let excluded = PasswordPolicy {
+            exclude_ambiguous: true,
+            ..base.clone()
+        };
+        assert!(estimate_entropy_bits(&constrained) <= estimate_entropy_bits(&base));
+        assert!(estimate_entropy_bits(&longer) > estimate_entropy_bits(&base));
+        assert!(estimate_entropy_bits(&excluded) < estimate_entropy_bits(&base));
+        // Constraint at long length is still close to the unconstrained bound.
+        assert!(estimate_entropy_bits(&constrained) > 0.9 * estimate_entropy_bits(&base));
+    }
+
+    #[test]
+    fn estimate_passphrase_entropy_bits_values() {
+        assert_eq!(estimate_passphrase_entropy_bits(0, false), 0.0);
+        let four = estimate_passphrase_entropy_bits(4, false);
+        let expected = 4.0 * 7776f64.log2();
+        assert!((four - expected).abs() < 1e-9, "four={four}");
+        let four_number = estimate_passphrase_entropy_bits(4, true);
+        assert!((four_number - (expected + 10f64.log2())).abs() < 1e-9);
+        assert!(estimate_passphrase_entropy_bits(6, false) > four);
+        assert!(four_number > four);
+    }
+
+    #[test]
+    fn pin_generates_digits_and_validates_length_bounds() {
+        for len in [MIN_PIN_LEN, 6, 8, MAX_PIN_LEN] {
+            let p = pin(len).unwrap();
+            assert_eq!(p.len(), len);
+            assert!(p.bytes().all(|b| b.is_ascii_digit()));
+        }
+        assert_eq!(
+            pin(0),
+            Err(GeneratorError::PinLengthOutOfRange {
+                len: 0,
+                min: MIN_PIN_LEN,
+                max: MAX_PIN_LEN,
+            })
+        );
+        assert_eq!(
+            pin(MIN_PIN_LEN - 1),
+            Err(GeneratorError::PinLengthOutOfRange {
+                len: MIN_PIN_LEN - 1,
+                min: MIN_PIN_LEN,
+                max: MAX_PIN_LEN,
+            })
+        );
+        assert_eq!(
+            pin(MAX_PIN_LEN + 1),
+            Err(GeneratorError::PinLengthOutOfRange {
+                len: MAX_PIN_LEN + 1,
+                min: MIN_PIN_LEN,
+                max: MAX_PIN_LEN,
+            })
+        );
+    }
+
+    #[test]
+    fn pin_keeps_zero_and_one_and_is_varied() {
+        let mut seen_0 = false;
+        let mut seen_1 = false;
+        let mut outputs = std::collections::HashSet::new();
+        for _ in 0..500 {
+            let p = pin(6).unwrap();
+            assert_eq!(p.len(), 6);
+            for b in p.bytes() {
+                assert!(b.is_ascii_digit());
+                if b == b'0' {
+                    seen_0 = true;
+                }
+                if b == b'1' {
+                    seen_1 = true;
+                }
+            }
+            outputs.insert(p);
+        }
+        assert!(seen_0, "digit 0 must not be excluded by PIN mode");
+        assert!(seen_1, "digit 1 must not be excluded by PIN mode");
+        assert!(outputs.len() > 400, "PIN generation not varied enough");
+    }
+
+    #[test]
+    fn pin_policy_overrides_password_toggles() {
+        let policy = PasswordPolicy::pin_policy(8);
+        assert_eq!(policy.len, 8);
+        assert_eq!(policy.charsets, Charsets::DIGITS_ONLY);
+        assert!(!policy.exclude_ambiguous);
+        assert!(!policy.require_each);
+        assert_eq!(policy.validate(), Ok(()));
+        assert_eq!(
+            PasswordPolicy::pin_preset(),
+            PasswordPolicy::pin_policy(PIN_LENGTH)
+        );
+
+        // Even if a PIN policy would be combined with exclusion/require_each by
+        // a caller, digits 2..=9 remain non-empty and validation is clean.
+        let combined = PasswordPolicy {
+            exclude_ambiguous: true,
+            require_each: true,
+            ..policy.clone()
+        };
+        assert_eq!(combined.validate(), Ok(()));
+        let p = random_password(&combined).unwrap();
+        assert_eq!(p.len(), 8);
+        assert!(p.bytes().all(|b| (b'2'..=b'9').contains(&b)));
+    }
+
+    #[test]
+    fn generator_switch_conflicts_are_reported_not_panicked() {
+        // require_each with too-short length is rejected.
+        let conflict = PasswordPolicy {
+            len: 3,
+            charsets: Charsets::ALL,
+            exclude_ambiguous: true,
+            require_each: true,
+        };
+        assert_eq!(
+            conflict.validate(),
+            Err(GeneratorError::LengthTooShortForRequiredCharsets {
+                len: 3,
+                required: 4,
+            })
+        );
+        assert!(random_password(&conflict).is_err());
+
+        // require_each length exactly equal to active sets succeeds.
+        let ok = PasswordPolicy {
+            len: 4,
+            ..conflict.clone()
+        };
+        assert_eq!(ok.validate(), Ok(()));
+        let pw = random_password(&ok).unwrap();
+        assert_eq!(pw.len(), 4);
+
+        // No charsets is rejected regardless of require_each/exclude.
+        for require_each in [false, true] {
+            for exclude_ambiguous in [false, true] {
+                let policy = PasswordPolicy {
+                    len: 24,
+                    charsets: Charsets::new(false, false, false, false),
+                    exclude_ambiguous,
+                    require_each,
+                };
+                assert_eq!(policy.validate(), Err(GeneratorError::NoCharsets));
+            }
+        }
     }
 }
