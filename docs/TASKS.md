@@ -13,7 +13,7 @@
 | E1 密码学密钥体系 | ✅ 2026-12-24 | commit `a17fe05`；`docs/CRYPTO.md` |
 | E2 Vault 容器格式 v1 | ✅ 2026-12-29 | 11/11 完成；`docs/FORMAT.md` 定稿 |
 | E3 TOTP | ✅ 2026-12-29 | 7/7 完成 |
-| E4 密码生成器 | 🟨 进行中（4/8） | T4.2a 完成；T4.2b 下一项 |
+| E4 密码生成器 | 🟨 进行中（5/8） | T4.2b 完成；T4.2c 下一项 |
 | E5–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -86,7 +86,7 @@
 | T4.1b | [x] | `random_password(policy)`：均匀采样无模偏、必含各类、排除 I/l/1/O/0 等易混 | `generator.rs` | 同上 | 1h |
 | T4.1c | [x] | 属性/统计测试：长度、字符集、必含类、10 万次字符分布近似均匀 | `tests/generator_props.rs` | 绿 | 1h |
 | T4.2a | [x] | 引入 EFF 英文词表（CC-BY，注明来源）嵌入为资源 + 中文可选词表（来源待确认，先留接口） | `core/src/wordlists/…`、`docs/DEPENDENCIES.md` 注明 EFF | 编译通过 | 0.75h |
-| T4.2b | [ ] | `passphrase(count,sep,capitalize,add_number)` | `generator.rs` | 单测 | 0.75h |
+| T4.2b | [x] | `passphrase(count,sep,capitalize,add_number)` | `generator.rs` | 单测 | 0.75h |
 | T4.2c | [ ] | 熵/强度估计工具（供 UI 强度条与文档用） | `generator.rs::estimate_entropy_bits` + 测试 | 单测 | 0.5h |
 | T4.3a | [ ] | `pin(len)` + 生成器开关联动（require_each 与 exclude 冲突处理） | `generator.rs` + 测试 | 单测 | 0.5h |
 | T4.3b | [ ] | `docs/FORMAT.md`/`docs/CRYPTO.md` 增补生成策略与词表许可说明 | docs | 一致 | 0.5h |

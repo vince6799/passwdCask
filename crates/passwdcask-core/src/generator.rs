@@ -3,6 +3,7 @@
 //! T4.1a implements [`PasswordPolicy`], [`Charsets`] and the three built-in
 //! presets. Random generation itself arrives in T4.1b.
 
+use crate::wordlists::{eff_large_words, EFF_LARGE_WORD_COUNT};
 use thiserror::Error;
 
 /// Minimum allowed password length.
@@ -22,6 +23,13 @@ pub const SYMBOL_CHARS: &str = "!#$%&()*+,-./:;<=>?@[]^_{|}~";
 /// Characters considered visually ambiguous and removed when
 /// `exclude_ambiguous` is enabled (`I`, `l`, `1`, `O`, `0`).
 pub const AMBIGUOUS_CHARS: &str = "Il1O0";
+
+/// Minimum passphrase word count.
+pub const MIN_PASSPHRASE_WORDS: usize = 1;
+/// Maximum passphrase word count.
+pub const MAX_PASSPHRASE_WORDS: usize = 64;
+/// Maximum passphrase separator length in bytes.
+pub const MAX_SEPARATOR_LEN: usize = 8;
 
 /// Default password length for the standard preset.
 pub const DEFAULT_LENGTH: usize = 20;
@@ -239,6 +247,73 @@ pub fn random_password(policy: &PasswordPolicy) -> Result<String, GeneratorError
     }
 }
 
+/// Generate a random passphrase using the embedded EFF Large Wordlist.
+///
+/// - `count`: number of words (`MIN_PASSPHRASE_WORDS..=MAX_PASSPHRASE_WORDS`).
+/// - `sep`: separator inserted between words (non-empty, <= 8 bytes, no
+///   control characters); e.g. `"-"`, `" "`, `"."`.
+/// - `capitalize`: uppercase the first ASCII letter of every word.
+/// - `add_number`: append one uniformly random decimal digit (`0-9`) to the end
+///   of the passphrase (no separator before the digit).
+///
+/// Words are drawn independently and uniformly with replacement using OS
+/// CSPRNG rejection sampling (no modulo bias). Each word contributes
+/// `log2(7776) ≈ 12.9` bits; `add_number` adds `log2(10) ≈ 3.3` bits.
+pub fn passphrase(
+    count: usize,
+    sep: &str,
+    capitalize: bool,
+    add_number: bool,
+) -> Result<String, GeneratorError> {
+    if !(MIN_PASSPHRASE_WORDS..=MAX_PASSPHRASE_WORDS).contains(&count) {
+        return Err(GeneratorError::PassphraseWordCountOutOfRange {
+            count,
+            min: MIN_PASSPHRASE_WORDS,
+            max: MAX_PASSPHRASE_WORDS,
+        });
+    }
+    if sep.is_empty() || sep.len() > MAX_SEPARATOR_LEN || sep.chars().any(char::is_control) {
+        return Err(GeneratorError::InvalidSeparator {
+            max: MAX_SEPARATOR_LEN,
+        });
+    }
+
+    let words = eff_large_words();
+    debug_assert_eq!(words.len(), EFF_LARGE_WORD_COUNT);
+    let mut rng = RandomStream::new();
+    let mut output = String::new();
+    for i in 0..count {
+        if i > 0 {
+            output.push_str(sep);
+        }
+        let index = rng.uniform_index_u16(EFF_LARGE_WORD_COUNT)?;
+        let word = words[index];
+        if capitalize {
+            output.push_str(&capitalize_word(word));
+        } else {
+            output.push_str(word);
+        }
+    }
+    if add_number {
+        let digit = rng.uniform_index(10)?;
+        output.push(char::from(b'0' + digit as u8));
+    }
+    Ok(output)
+}
+
+fn capitalize_word(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => {
+            let mut out = String::with_capacity(word.len());
+            out.push(first.to_ascii_uppercase());
+            out.push_str(chars.as_str());
+            out
+        }
+        None => String::new(),
+    }
+}
+
 /// Buffered OS-CSPRNG byte stream to avoid one syscall per random byte.
 struct RandomStream {
     buf: [u8; 256],
@@ -276,6 +351,26 @@ impl RandomStream {
             }
         }
     }
+
+    fn next_u16(&mut self) -> Result<u16, GeneratorError> {
+        let hi = self.next_byte()?;
+        let lo = self.next_byte()?;
+        Ok(u16::from_be_bytes([hi, lo]))
+    }
+
+    /// Uniform integer in `0..n` for `1 <= n <= 65536` using two-byte
+    /// rejection sampling (no modulo bias).
+    fn uniform_index_u16(&mut self, n: usize) -> Result<usize, GeneratorError> {
+        debug_assert!((1..=65536).contains(&n));
+        let n_u32 = n as u32;
+        let accept_limit = 65536u32 - (65536u32 % n_u32);
+        loop {
+            let value = u32::from(self.next_u16()?);
+            if value < accept_limit {
+                return Ok((value % n_u32) as usize);
+            }
+        }
+    }
 }
 
 /// Errors produced by password policy validation and generation.
@@ -307,6 +402,22 @@ pub enum GeneratorError {
         len: usize,
         /// Number of effective enabled character sets.
         required: usize,
+    },
+    /// Passphrase word count is outside the supported bounds.
+    #[error("passphrase word count {count} is outside [{min}, {max}]")]
+    PassphraseWordCountOutOfRange {
+        /// Requested word count.
+        count: usize,
+        /// Minimum allowed word count.
+        min: usize,
+        /// Maximum allowed word count.
+        max: usize,
+    },
+    /// Passphrase separator is empty, too long, or contains control characters.
+    #[error("invalid passphrase separator (must be non-empty, no control chars, max {max} bytes)")]
+    InvalidSeparator {
+        /// Maximum allowed separator length in bytes.
+        max: usize,
     },
 }
 
@@ -665,5 +776,119 @@ mod tests {
                 required: 4,
             })
         );
+    }
+
+    #[test]
+    fn passphrase_formats_words_and_separator() {
+        let words = eff_large_words();
+        let pw = passphrase(4, ".", false, false).unwrap();
+        let parts: Vec<&str> = pw.split('.').collect();
+        assert_eq!(parts.len(), 4);
+        for part in parts {
+            assert!(words.contains(&part), "unexpected word {part:?}");
+            assert_eq!(part, part.to_lowercase());
+        }
+        assert!(!pw.ends_with('.'));
+        assert!(!pw.starts_with('.'));
+
+        // Space separator works even for hyphenated words.
+        let pw = passphrase(6, " ", false, false).unwrap();
+        let parts: Vec<&str> = pw.split(' ').collect();
+        assert_eq!(parts.len(), 6);
+        assert!(parts.iter().all(|p| words.contains(p)));
+    }
+
+    #[test]
+    fn passphrase_capitalize_and_add_number() {
+        let words = eff_large_words();
+        let pw = passphrase(5, ".", true, false).unwrap();
+        let parts: Vec<&str> = pw.split('.').collect();
+        assert_eq!(parts.len(), 5);
+        for part in parts {
+            let first = part.chars().next().unwrap();
+            assert!(first.is_ascii_uppercase(), "not capitalized: {part:?}");
+            let lower = part.to_lowercase();
+            assert!(words.contains(&lower.as_str()), "unknown word {part:?}");
+        }
+
+        let pw = passphrase(4, ".", false, true).unwrap();
+        let last = pw.chars().last().unwrap();
+        assert!(last.is_ascii_digit(), "number not appended: {pw:?}");
+        let without_digit = &pw[..pw.len() - 1];
+        let parts: Vec<&str> = without_digit.split('.').collect();
+        assert_eq!(parts.len(), 4);
+        assert!(parts.iter().all(|p| words.contains(p)));
+
+        let pw = passphrase(2, "-", true, true).unwrap();
+        let last = pw.chars().last().unwrap();
+        assert!(last.is_ascii_digit());
+        // Words may contain '-', so just verify the prefix before the appended digit:
+        let prefix = &pw[..pw.len() - 1];
+        assert!(prefix.chars().next().unwrap().is_ascii_uppercase());
+    }
+
+    #[test]
+    fn passphrase_validates_count_and_separator() {
+        assert_eq!(
+            passphrase(0, "-", false, false),
+            Err(GeneratorError::PassphraseWordCountOutOfRange {
+                count: 0,
+                min: MIN_PASSPHRASE_WORDS,
+                max: MAX_PASSPHRASE_WORDS,
+            })
+        );
+        assert_eq!(
+            passphrase(MAX_PASSPHRASE_WORDS + 1, "-", false, false),
+            Err(GeneratorError::PassphraseWordCountOutOfRange {
+                count: MAX_PASSPHRASE_WORDS + 1,
+                min: MIN_PASSPHRASE_WORDS,
+                max: MAX_PASSPHRASE_WORDS,
+            })
+        );
+        assert!(passphrase(MAX_PASSPHRASE_WORDS, "-", false, false).is_ok());
+        assert!(passphrase(MIN_PASSPHRASE_WORDS, "-", false, false).is_ok());
+
+        for bad in ["", "123456789", "\n", "a\tb"] {
+            assert!(
+                matches!(
+                    passphrase(4, bad, false, false),
+                    Err(GeneratorError::InvalidSeparator { .. })
+                ),
+                "separator {bad:?} must be rejected"
+            );
+        }
+        assert!(passphrase(4, "::", false, false).is_ok());
+        assert!(passphrase(4, "12345678", false, false).is_ok());
+    }
+
+    #[test]
+    fn passphrase_is_random_and_digits_are_varied() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..100 {
+            let pw = passphrase(4, "-", false, true).unwrap();
+            assert!(seen.insert(pw));
+        }
+
+        let mut digits = std::collections::HashMap::new();
+        for _ in 0..1_000 {
+            let pw = passphrase(1, "-", false, true).unwrap();
+            let digit = pw.chars().last().unwrap();
+            *digits.entry(digit).or_insert(0u32) += 1;
+        }
+        for d in '0'..='9' {
+            let count = digits.get(&d).copied().unwrap_or(0);
+            assert!(count > 0, "digit {d} never generated");
+            assert!(
+                (50..=200).contains(&count),
+                "digit {d} count {count} suspicious"
+            );
+        }
+    }
+
+    #[test]
+    fn capitalize_word_handles_hyphenated_words() {
+        assert_eq!(capitalize_word("abacus"), "Abacus");
+        assert_eq!(capitalize_word("drop-down"), "Drop-down");
+        assert_eq!(capitalize_word(""), "");
     }
 }
