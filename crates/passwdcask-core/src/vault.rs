@@ -11,6 +11,7 @@
 //! copy (see `T6.3b`).
 
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 /// Current vault payload schema version written into [`Vault::schema`].
 pub const VAULT_SCHEMA_VERSION: u32 = 1;
@@ -308,6 +309,37 @@ impl Vault {
     /// Find an item by id for modification.
     pub fn item_mut(&mut self, id: &str) -> Option<&mut Item> {
         self.items.iter_mut().find(|item| item.id == id)
+    }
+
+    /// Best-effort in-memory zeroization of decrypted vault contents.
+    ///
+    /// Zeroizes all strings/vectors that may contain user data, then clears
+    /// items/fields/tags. Intended for session lock/drop (`T5.3b`); does not
+    /// change on-disk data (only ciphertext is ever stored there).
+    pub fn zeroize(&mut self) {
+        self.id.zeroize();
+        self.account_id.zeroize();
+        self.name.zeroize();
+        for item in &mut self.items {
+            item.id.zeroize();
+            item.title.zeroize();
+            item.notes.zeroize();
+            if let Some(conflict_of) = &mut item.conflict_of {
+                conflict_of.zeroize();
+            }
+            item.conflict_of = None;
+            for field in &mut item.fields {
+                field.id.zeroize();
+                field.label.zeroize();
+                field.value.zeroize();
+            }
+            for tag in &mut item.tags {
+                tag.zeroize();
+            }
+            item.fields.clear();
+            item.tags.clear();
+        }
+        self.items.clear();
     }
 
     /// Validate structural limits (see the `MAX_*` constants).
@@ -752,5 +784,28 @@ mod tests {
         assert!(!text.contains(secret), "{text}");
         assert!(!text.contains("xxxx"), "{text}");
         assert!(text.contains("field.value"), "{text}");
+    }
+
+    #[test]
+    fn zeroize_clears_vault_items_fields_and_strings() {
+        let mut vault = Vault::new("vault-1", "account-1", "Personal", 1);
+        let mut item = Item::new("item-1", "Title", Category::Login, 1);
+        item.fields = vec![
+            Field::new("f1", FieldKind::Text, "Label", "secret-value"),
+            Field::new("f2", FieldKind::Password, "Password", "secret-password"),
+        ];
+        item.tags = vec!["tag1".into(), "tag2".into()];
+        item.notes = "secret note".into();
+        item.conflict_of = Some("other-item".into());
+        vault.items.push(item);
+
+        vault.zeroize();
+        assert!(vault.items.is_empty());
+        assert!(vault.id.is_empty());
+        assert!(vault.account_id.is_empty());
+        assert!(vault.name.is_empty());
+        // Idempotent.
+        vault.zeroize();
+        assert!(vault.items.is_empty());
     }
 }

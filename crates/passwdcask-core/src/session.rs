@@ -9,9 +9,37 @@ use crate::crypto::{
     derive_keys, AccountId, CryptoError, DerivedKeys, MasterPassword, SecretKey, SymKey,
 };
 use crate::format::{self, parse_container, FormatError};
+use crate::store::db::{
+    get_attempts, record_attempt_failure, reset_attempts, set_attempts_locked_until, DbError,
+};
 use crate::vault::Vault;
+use rusqlite::Connection;
 use std::fmt;
 use thiserror::Error;
+use zeroize::Zeroize;
+
+/// Consecutive failed unlock attempts before backoff begins.
+pub const FAILURE_THRESHOLD: u64 = 5;
+/// Base backoff delay after the threshold (seconds).
+pub const BASE_BACKOFF_SECS: u64 = 30;
+/// Maximum backoff delay (seconds, 24 hours).
+pub const MAX_BACKOFF_SECS: u64 = 86_400;
+
+/// Backoff delay in seconds for `failures` consecutive failed attempts.
+///
+/// Returns `0` below [`FAILURE_THRESHOLD`]; at 5 failures returns
+/// [`BASE_BACKOFF_SECS`] (30s), then doubles per additional failure
+/// (60s, 120s, ...), capped at [`MAX_BACKOFF_SECS`] (24h).
+pub fn unlock_backoff_secs(failures: u64) -> u64 {
+    if failures < FAILURE_THRESHOLD {
+        return 0;
+    }
+    let exponent = (failures - FAILURE_THRESHOLD).min(63) as u32;
+    let multiplier = 2u64.checked_pow(exponent).unwrap_or(u64::MAX);
+    BASE_BACKOFF_SECS
+        .saturating_mul(multiplier)
+        .min(MAX_BACKOFF_SECS)
+}
 
 /// Errors returned by session unlock operations.
 #[derive(Debug, Error)]
@@ -23,6 +51,17 @@ pub enum SessionError {
     /// Key derivation or account-id parsing error.
     #[error("cryptography error: {0}")]
     Crypto(#[from] CryptoError),
+    /// Local attempt store error.
+    #[error("local store error: {0}")]
+    Store(#[from] DbError),
+    /// Unlock is temporarily locked out due to repeated failures.
+    #[error("unlock is locked until {locked_until} (current time {now})")]
+    LockedOut {
+        /// Unix time when another attempt is allowed.
+        locked_until: u64,
+        /// Injected current time of this attempt.
+        now: u64,
+    },
 }
 
 /// Unlocked vault session held only in memory.
@@ -31,7 +70,7 @@ pub enum SessionError {
 /// never prints the account key or vault contents.
 pub struct Session {
     ak: SymKey,
-    vault: Vault,
+    vault: Option<Vault>,
     account_id: String,
     vault_id: String,
     seq: u64,
@@ -46,7 +85,8 @@ impl fmt::Debug for Session {
             .field("account_id", &self.account_id)
             .field("vault_id", &self.vault_id)
             .field("seq", &self.seq)
-            .field("items", &self.vault.items.len())
+            .field("locked", &self.locked())
+            .field("items", &self.vault.as_ref().map(|vault| vault.items.len()))
             .finish()
     }
 }
@@ -81,7 +121,7 @@ impl Session {
 
         Ok(Self {
             ak,
-            vault: opened.vault,
+            vault: Some(opened.vault),
             account_id: container.account_id,
             vault_id: container.vault_id,
             seq: opened.seq,
@@ -91,14 +131,28 @@ impl Session {
         })
     }
 
-    /// Decrypted vault (in memory only).
-    pub fn vault(&self) -> &Vault {
-        &self.vault
+    /// Lock the session: zeroize the in-memory vault and account key.
+    /// Idempotent; also called from `Drop`.
+    pub fn lock(&mut self) {
+        if let Some(mut vault) = self.vault.take() {
+            vault.zeroize();
+        }
+        self.ak.zeroize();
     }
 
-    /// Mutable decrypted vault (in memory only).
-    pub fn vault_mut(&mut self) -> &mut Vault {
-        &mut self.vault
+    /// Returns `true` when the session has been locked (vault cleared).
+    pub fn locked(&self) -> bool {
+        self.vault.is_none()
+    }
+
+    /// Decrypted vault (in memory only), or `None` when locked.
+    pub fn vault(&self) -> Option<&Vault> {
+        self.vault.as_ref()
+    }
+
+    /// Mutable decrypted vault (in memory only), or `None` when locked.
+    pub fn vault_mut(&mut self) -> Option<&mut Vault> {
+        self.vault.as_mut()
     }
 
     /// Account identifier (32 lowercase hex chars).
@@ -134,8 +188,64 @@ impl Session {
     /// Account key (wrapping key for vault keys). Crate-internal only; callers
     /// must not log or persist it.
     #[allow(dead_code)] // consumed by VaultStore sealing in T5.4a
-    pub(crate) fn account_key(&self) -> &SymKey {
-        &self.ak
+    pub(crate) fn account_key(&self) -> Option<&SymKey> {
+        if self.vault.is_some() {
+            Some(&self.ak)
+        } else {
+            None
+        }
+    }
+
+    /// Unlock with persistent failure counting/backoff (`attempts` table).
+    ///
+    /// - If `scope` is currently locked (`locked_until > now`), returns
+    ///   [`SessionError::LockedOut`] without performing key derivation.
+    /// - On success, clears the failure counter for `scope`.
+    /// - On failure, increments the counter; at 5 failures (and every failure
+    ///   beyond) sets `locked_until = now + delay` and returns
+    ///   `LockedOut`; earlier failures return the underlying unlock error
+    ///   (wrong password and wrong Secret Key both yield `BadKeyWrap`).
+    ///
+    /// `now` is injected (Unix seconds) for deterministic tests.
+    pub fn unlock_with_backoff(
+        conn: &Connection,
+        scope: &str,
+        blob: &[u8],
+        password: &MasterPassword,
+        secret_key: &SecretKey,
+        now: u64,
+    ) -> Result<Self, SessionError> {
+        if let Some(state) = get_attempts(conn, scope)? {
+            if state.locked_until > now {
+                return Err(SessionError::LockedOut {
+                    locked_until: state.locked_until,
+                    now,
+                });
+            }
+        }
+        match Self::unlock(blob, password, secret_key) {
+            Ok(session) => {
+                reset_attempts(conn, scope)?;
+                Ok(session)
+            }
+            Err(err) => {
+                let state = record_attempt_failure(conn, scope, now)?;
+                let delay = unlock_backoff_secs(state.failures);
+                if delay > 0 {
+                    let locked_until = now.saturating_add(delay);
+                    set_attempts_locked_until(conn, scope, locked_until)?;
+                    Err(SessionError::LockedOut { locked_until, now })
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.lock();
     }
 }
 
@@ -145,6 +255,7 @@ mod tests {
     use crate::crypto::{KdfParams, MIN_M_KIB};
     use crate::format::{container_rev_hex, seal, VaultContainer};
     use crate::vault::{Category, Field, FieldKind, Item};
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     const ACCOUNT_HEX: &str = "00112233445566778899aabbccddeeff";
     const VAULT_ID: &str = "ffeeddccbbaa99887766554433221100";
@@ -215,14 +326,14 @@ mod tests {
 
         let (c1, bytes1) = seal_version(&vault1, &ak, &kdf, 1, None);
         let session = Session::unlock(&bytes1, &test_password(), &test_secret_key()).unwrap();
-        assert_eq!(session.vault(), &vault1);
+        assert_eq!(session.vault().unwrap(), &vault1);
         assert_eq!(session.account_id(), ACCOUNT_HEX);
         assert_eq!(session.vault_id(), VAULT_ID);
         assert_eq!(session.seq(), 1);
         assert_eq!(session.prev(), None);
         assert_eq!(session.payload_hash(), c1.payload_hash_hex());
         assert_eq!(session.rev(), container_rev_hex(&bytes1));
-        assert_eq!(session.account_key().expose(), ak.expose());
+        assert_eq!(session.account_key().unwrap().expose(), ak.expose());
 
         let mut vault2 = vault1.clone();
         vault2.items[0].title = "Example Login v2".into();
@@ -230,7 +341,7 @@ mod tests {
         let prev = c1.payload_hash_hex();
         let (c2, bytes2) = seal_version(&vault2, &ak, &kdf, 2, Some(&prev));
         let session2 = Session::unlock(&bytes2, &test_password(), &test_secret_key()).unwrap();
-        assert_eq!(session2.vault(), &vault2);
+        assert_eq!(session2.vault().unwrap(), &vault2);
         assert_eq!(session2.seq(), 2);
         assert_eq!(session2.prev(), Some(prev.as_str()));
         assert_eq!(session2.payload_hash(), c2.payload_hash_hex());
@@ -247,11 +358,11 @@ mod tests {
         let (_, bytes) = seal_version(&vault, &ak, &kdf, 1, None);
 
         let mut session = Session::unlock(&bytes, &test_password(), &test_secret_key()).unwrap();
-        session.vault_mut().items[0].title = "Edited".into();
-        assert_eq!(session.vault().items[0].title, "Edited");
+        session.vault_mut().unwrap().items[0].title = "Edited".into();
+        assert_eq!(session.vault().unwrap().items[0].title, "Edited");
         // Original container bytes still decrypt to the unedited version.
         let reloaded = Session::unlock(&bytes, &test_password(), &test_secret_key()).unwrap();
-        assert_eq!(reloaded.vault().items[0].title, "Example Login");
+        assert_eq!(reloaded.vault().unwrap().items[0].title, "Example Login");
     }
 
     #[test]
@@ -357,6 +468,221 @@ mod tests {
         assert!(
             !dbg.contains(&hex::encode(test_secret_key().expose())),
             "leaked Secret Key: {dbg}"
+        );
+    }
+
+    struct TempDir(std::path::PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "passwdcask-session-{name}-{}-{nanos}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn lock_zeroizes_vault_and_key_and_is_idempotent() {
+        let account = test_account();
+        let kdf = test_kdf(&account);
+        let ak = derive_test_ak(&account, &kdf);
+        let vault = test_vault(&account);
+        let (_, bytes) = seal_version(&vault, &ak, &kdf, 1, None);
+
+        let mut session = Session::unlock(&bytes, &test_password(), &test_secret_key()).unwrap();
+        assert!(!session.locked());
+        assert!(session.vault().is_some());
+        assert!(session.vault_mut().is_some());
+        assert!(session.account_key().is_some());
+        assert_ne!(*session.account_key().unwrap().expose(), [0u8; 32]);
+
+        session.lock();
+        assert!(session.locked());
+        assert!(session.vault().is_none());
+        assert!(session.vault_mut().is_none());
+        assert!(session.account_key().is_none());
+        assert!(
+            session.ak.expose().iter().all(|&b| b == 0),
+            "account key must be zeroized on lock"
+        );
+        // Metadata accessors stay readable; lock is idempotent.
+        assert_eq!(session.account_id(), ACCOUNT_HEX);
+        assert_eq!(session.vault_id(), VAULT_ID);
+        session.lock();
+        assert!(session.locked());
+    }
+
+    #[test]
+    fn unlock_backoff_schedule_values() {
+        for failures in 0..=4 {
+            assert_eq!(unlock_backoff_secs(failures), 0);
+        }
+        assert_eq!(unlock_backoff_secs(5), 30);
+        assert_eq!(unlock_backoff_secs(6), 60);
+        assert_eq!(unlock_backoff_secs(7), 120);
+        assert_eq!(unlock_backoff_secs(8), 240);
+        assert_eq!(unlock_backoff_secs(16), 30 * 2048);
+        assert_eq!(unlock_backoff_secs(17), MAX_BACKOFF_SECS);
+        assert_eq!(unlock_backoff_secs(u64::MAX), MAX_BACKOFF_SECS);
+    }
+
+    #[test]
+    fn unlock_with_backoff_locks_after_five_failures_and_persists() {
+        let account = test_account();
+        let kdf = test_kdf(&account);
+        let ak = derive_test_ak(&account, &kdf);
+        let vault = test_vault(&account);
+        let (_, bytes) = seal_version(&vault, &ak, &kdf, 1, None);
+
+        let dir = TempDir::new("backoff");
+        crate::store::ensure_private_dir(dir.path()).unwrap();
+        let db_path = dir.path().join("passwdcask.db");
+        let wrong_password = MasterPassword::new("wrong-fake-password-for-backoff-tests");
+        let t0 = 1_000_000u64;
+
+        let conn = crate::store::open(&db_path).unwrap();
+        for i in 1..=4u64 {
+            let err = Session::unlock_with_backoff(
+                &conn,
+                "unlock",
+                &bytes,
+                &wrong_password,
+                &test_secret_key(),
+                t0,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, SessionError::Format(FormatError::BadKeyWrap(_))),
+                "attempt {i}: {err:?}"
+            );
+            let state = crate::store::get_attempts(&conn, "unlock")
+                .unwrap()
+                .unwrap();
+            assert_eq!(state.failures, i);
+            assert_eq!(state.locked_until, 0);
+        }
+
+        // 5th failure triggers 30s lock.
+        let err = Session::unlock_with_backoff(
+            &conn,
+            "unlock",
+            &bytes,
+            &wrong_password,
+            &test_secret_key(),
+            t0,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, SessionError::LockedOut { locked_until, now }
+                if locked_until == t0 + 30 && now == t0),
+            "{err:?}"
+        );
+        let state = crate::store::get_attempts(&conn, "unlock")
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.failures, 5);
+        assert_eq!(state.locked_until, t0 + 30);
+
+        // While locked, correct credentials are also rejected without incrementing count.
+        let err = Session::unlock_with_backoff(
+            &conn,
+            "unlock",
+            &bytes,
+            &test_password(),
+            &test_secret_key(),
+            t0 + 10,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, SessionError::LockedOut { locked_until, now }
+                if locked_until == t0 + 30 && now == t0 + 10),
+            "{err:?}"
+        );
+        assert_eq!(
+            crate::store::get_attempts(&conn, "unlock")
+                .unwrap()
+                .unwrap()
+                .failures,
+            5
+        );
+
+        // Reopen DB ("restart"): lockout persists.
+        drop(conn);
+        let conn = crate::store::open(&db_path).unwrap();
+        let err = Session::unlock_with_backoff(
+            &conn,
+            "unlock",
+            &bytes,
+            &test_password(),
+            &test_secret_key(),
+            t0 + 10,
+        )
+        .unwrap_err();
+        assert!(matches!(err, SessionError::LockedOut { .. }), "{err:?}");
+
+        // At exact expiry correct credentials succeed and reset the counter.
+        assert!(Session::unlock_with_backoff(
+            &conn,
+            "unlock",
+            &bytes,
+            &test_password(),
+            &test_secret_key(),
+            t0 + 30
+        )
+        .is_ok());
+        assert!(crate::store::get_attempts(&conn, "unlock")
+            .unwrap()
+            .is_none());
+
+        // After reset, 5 more failures -> 30s; 6th failure -> 60s (exponential).
+        let t1 = t0 + 1_000;
+        for _ in 0..5 {
+            let _ = Session::unlock_with_backoff(
+                &conn,
+                "unlock",
+                &bytes,
+                &wrong_password,
+                &test_secret_key(),
+                t1,
+            )
+            .unwrap_err();
+        }
+        let err = Session::unlock_with_backoff(
+            &conn,
+            "unlock",
+            &bytes,
+            &wrong_password,
+            &test_secret_key(),
+            t1 + 30,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, SessionError::LockedOut { locked_until, now }
+                if now == t1 + 30 && locked_until == t1 + 90),
+            "{err:?}"
+        );
+        assert_eq!(
+            crate::store::get_attempts(&conn, "unlock")
+                .unwrap()
+                .unwrap()
+                .failures,
+            6
         );
     }
 }
