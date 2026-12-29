@@ -121,6 +121,26 @@ pub fn ensure_private_dir(path: &Path) -> Result<(), PathError> {
     Ok(())
 }
 
+/// Tighten an existing file's permissions to 0600 on Unix without creating or
+/// truncating it (no-op on non-Unix platforms). Fails with [`PathError::Io`] if
+/// the file does not exist or permissions cannot be changed.
+pub fn ensure_private_file_permissions(path: &Path) -> Result<(), PathError> {
+    if !path.exists() {
+        return Err(PathError::Io {
+            path: path.to_path_buf(),
+            source: std::io::Error::from(std::io::ErrorKind::NotFound),
+        });
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|source| io_err(path, source))?;
+    }
+    let _ = path;
+    Ok(())
+}
+
 /// Write `contents` to `path`, creating the file with owner-only permissions
 /// (0600 on Unix) and truncating any existing content.
 ///

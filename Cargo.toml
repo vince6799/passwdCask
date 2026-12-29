@@ -30,6 +30,7 @@ secrecy = "0.10"
 thiserror = "1"
 zeroize = { version = "1", features = ["derive"] }
 proptest = "1"
+rusqlite = { version = "0.31", features = ["bundled"] }
 
 [profile.release]
 opt-level = "s"
