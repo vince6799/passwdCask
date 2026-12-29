@@ -71,3 +71,52 @@ T2.3a 将加入并校验：字段数 ≤ 200、条目 ≤ 50 000、字符串长�
 ```json
 {"schema":1,"id":"vault-1","account_id":"account-1","name":"Personal","items":[{"id":"item-1","title":"Example","category":"login","fields":[{"id":"f-username","kind":"text","label":"Username","value":"alice"},{"id":"f-password","kind":"password","label":"Password","value":"not-a-real-secret"}],"tags":[],"favorite":false,"notes":"","created_at":1700000001,"updated_at":1700000001}],"created_at":1700000000,"updated_at":1700000001}
 ```
+
+## 2. 容器结构（T2.1b / T2.1c）
+
+### 2.1 文件布局
+
+`.cblob` 文件是**规范 JSON**（字段顺序固定、无多余空白、无尾随字节/换行），字段顺序如下：
+
+```
+magic, format, account_id, vault_id, seq, prev, kdf, key_wrap, payload
+```
+
+```json
+{"magic":"PWCK","format":1,"account_id":"<32 hex>","vault_id":"<32 hex>","seq":1,"prev":null,"kdf":{"m_kib":65536,"t":3,"p":4,"salt":"<32 hex>"},"key_wrap":{"nonce":"<48 hex>","ciphertext":"<hex>"},"payload":{"nonce":"<48 hex>","ciphertext":"<hex>"}}
+```
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `magic` | string | 固定 `"PWCK"`，否则 `BadMagic` |
+| `format` | u32 | 固定 `1`，否则 `BadFormat` |
+| `account_id` | string | 32 位小写 hex（16 B），与 Vault 负载 `account_id` 一致 |
+| `vault_id` | string | 32 位小写 hex（16 B），与 Vault 负载 `id` 一致 |
+| `seq` | u64 | 单调版本号，首版为 `1` |
+| `prev` | string? | 上一版 `payload_hash`（64 位小写 hex）；首版为 `null` |
+| `kdf` | `KdfParams` | `{m_kib, t, p, salt}`；`salt` 32 位 hex |
+| `key_wrap` | `KeyWrap` | `{nonce, ciphertext}`，被 AK 包裹的随机 32 B Vault Key（XChaCha20-Poly1305，密文含 16 B tag） |
+| `payload` | `PayloadBlob` | `{nonce, ciphertext}`，整包 Vault 负载（XChaCha20-Poly1305，密文含 16 B tag） |
+
+- 所有 `nonce` 均为 24 B（48 位 hex）；`ciphertext` 为 hex 编码的密文+tag。
+- 所有字段始终出现；`prev` 首版写 `null`（不用省略/`skip_serializing_if`）。
+- 严格解析：拒绝未知字段（含嵌套 `kdf`/`key_wrap`/`payload`）、未知枚举值、尾随字节，并要求输入字节与重新规范编码**逐字节一致**（多余空白/换行/不同字段顺序均拒绝，归为 `InvalidJson`）。
+
+### 2.2 哈希与 AAD
+
+- `header_hash = SHA-256(前 7 个字段的规范编码)`，覆盖 `magic, format, account_id, vault_id, seq, prev, kdf`（**kdf 必须纳入**，防止参数降级篡改；与 `CRYPTO.md` §3/§4 一致）。
+- `key_wrap` 的 AEAD AAD = `header_hash`（32 B 原始字节）。
+- `payload` 的 AEAD AAD = `header_hash`（32 B 原始字节）。
+- `payload_hash = SHA-256(payload.ciphertext)`（**只哈希密文字节，不含 nonce**，hex 输出）。
+- 下一版的 `prev = 上一版 payload_hash`（hex）；首版 `prev = null`。
+- `rev = SHA-256(整文件字节)`（hex，64 字符）。不在文件内存储，由读取方对原始字节计算；用于远端条件写与拉取校验。
+
+### 2.3 测试固定向量（T2.1c）
+
+| 输入 | 期望（hex） |
+|---|---|
+| `sample_header`（account `001122…eeff`，vault `ffeedd…1100`，seq=1，prev=null，kdf 65536/3/4 salt=`ab`×16）规范编码 | `header_hash = 921cf21925298e395e33fa15914838c884a31010456a223b690513d232bfa060` |
+| payload ciphertext = `0x44` × 70 | `payload_hash = 288ee68caf2301bbf6eee2e5ec088d579a9210ad37196fefeac3d7f2cec02266` |
+| `sample_container` 完整规范 JSON（628 B；key_wrap nonce=`11`×24、ct=`22`×48；payload nonce=`33`×24、ct=`44`×70） | `rev = 93bba5acacbfdc0da11321e5e2f4019c357ea62f68de40c52277c582a6480bf4` |
+
+> 注：这些是假数据测试向量，不含任何真实密钥。

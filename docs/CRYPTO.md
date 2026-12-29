@@ -58,7 +58,7 @@ pub fn unwrap_key(wrapping: &SymKey, sealed: &Sealed, aad: &[u8]) -> Result<SymK
 
 - **nonce**：每次 `seal` 从 OS CSPRNG 取 24B 随机 nonce（`Sealed{nonce, ciphertext}`，ciphertext 含 tag）。不使用计数器/不重用，跨设备也不需协调。
 - **AAD**（E2 起）：
-  - `key_wrap`：`header_hash`（容器前 6 个字段规范编码的 SHA-256）。
+  - `key_wrap`：`header_hash`（容器头 7 个字段 `magic, format, account_id, vault_id, seq, prev, kdf` 规范编码的 SHA-256）。
   - `payload`：`header_hash`。
   - `wrap_key/unwrap_key`：`"passwdCask/v1/vault-key|<account_id_hex>|<vault_id_hex>"`。
 - `open` 失败统一返回 `OpenFailed`（不含 oracle 细节）；`unwrap_key` 额外校验 unwrap 明文恰为 32B。

@@ -4,6 +4,7 @@ use crate::crypto::aead::{Sealed, NONCE_LEN};
 use crate::crypto::kdf::KdfParams;
 use crate::format::FormatError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest, Sha256};
 
 /// Container magic string.
 pub const MAGIC: &str = "PWCK";
@@ -101,6 +102,17 @@ impl PayloadBlob {
     pub fn to_sealed(&self) -> Sealed {
         Sealed::from_parts(self.nonce, self.ciphertext.clone())
     }
+
+    /// SHA-256 of the payload ciphertext bytes (not the nonce; used as `prev`
+    /// in the next container version).
+    pub fn payload_hash(&self) -> [u8; 32] {
+        Sha256::digest(&self.ciphertext).into()
+    }
+
+    /// Lowercase hex form of [`Self::payload_hash`].
+    pub fn payload_hash_hex(&self) -> String {
+        hex::encode(self.payload_hash())
+    }
 }
 
 /// Container header fields. The canonical JSON encoding of this struct is the
@@ -149,6 +161,19 @@ impl ContainerHeader {
     /// Canonical compact JSON bytes of this header (field order fixed, no whitespace).
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, FormatError> {
         serde_json::to_vec(self).map_err(|e| FormatError::InvalidJson(e.to_string()))
+    }
+
+    /// SHA-256 of the canonical header JSON: `header_hash`.
+    ///
+    /// This value is the AEAD AAD for both `key_wrap` and `payload`, covering
+    /// `magic, format, account_id, vault_id, seq, prev, kdf`.
+    pub fn header_hash(&self) -> Result<[u8; 32], FormatError> {
+        Ok(Sha256::digest(self.to_canonical_bytes()?).into())
+    }
+
+    /// Lowercase hex form of [`Self::header_hash`].
+    pub fn header_hash_hex(&self) -> Result<String, FormatError> {
+        Ok(hex::encode(self.header_hash()?))
     }
 
     /// Check magic, format version, and field encodings.
@@ -235,6 +260,46 @@ impl VaultContainer {
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>, FormatError> {
         serde_json::to_vec(self).map_err(|e| FormatError::InvalidJson(e.to_string()))
     }
+
+    /// `header_hash` of this container's header fields (see [`ContainerHeader::header_hash`]).
+    pub fn header_hash(&self) -> Result<[u8; 32], FormatError> {
+        self.header().header_hash()
+    }
+
+    /// Lowercase hex form of [`Self::header_hash`].
+    pub fn header_hash_hex(&self) -> Result<String, FormatError> {
+        Ok(hex::encode(self.header_hash()?))
+    }
+
+    /// `payload_hash` of the encrypted payload (SHA-256 of payload ciphertext bytes).
+    pub fn payload_hash(&self) -> [u8; 32] {
+        self.payload.payload_hash()
+    }
+
+    /// Lowercase hex form of [`Self::payload_hash`].
+    pub fn payload_hash_hex(&self) -> String {
+        self.payload.payload_hash_hex()
+    }
+
+    /// `rev` of this container: SHA-256 of the canonical container file bytes.
+    pub fn rev(&self) -> Result<[u8; 32], FormatError> {
+        Ok(container_rev(&self.to_canonical_bytes()?))
+    }
+
+    /// Lowercase hex form of [`Self::rev`].
+    pub fn rev_hex(&self) -> Result<String, FormatError> {
+        Ok(hex::encode(self.rev()?))
+    }
+}
+
+/// `rev` (raw): SHA-256 of the entire container file bytes as stored/transferred.
+pub fn container_rev(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// `rev` (lowercase hex): SHA-256 of the entire container file bytes.
+pub fn container_rev_hex(bytes: &[u8]) -> String {
+    hex::encode(container_rev(bytes))
 }
 
 /// Strictly parse and validate canonical v1 container bytes.
@@ -492,6 +557,134 @@ mod tests {
             parse_container(bad_format.as_bytes()),
             Err(FormatError::BadFormat(2))
         );
+    }
+
+    #[test]
+    fn header_hash_fixed_vector() {
+        let header = sample_header();
+        assert_eq!(header.seq, 1);
+        assert_eq!(header.prev, None);
+        assert_eq!(
+            header.header_hash_hex().unwrap(),
+            "921cf21925298e395e33fa15914838c884a31010456a223b690513d232bfa060"
+        );
+        assert_eq!(
+            header.header_hash().unwrap(),
+            container_rev(header.to_canonical_bytes().unwrap().as_slice())
+        );
+    }
+
+    #[test]
+    fn header_hash_changes_with_every_header_field() {
+        let base = sample_header();
+        let base_hash = base.header_hash().unwrap();
+
+        let mut seq = base.clone();
+        seq.seq += 1;
+        assert_ne!(seq.header_hash().unwrap(), base_hash);
+
+        let mut prev = base.clone();
+        prev.prev = Some("ab".repeat(32));
+        assert_ne!(prev.header_hash().unwrap(), base_hash);
+
+        let mut account = base.clone();
+        account.account_id = "00000000000000000000000000000000".into();
+        assert_ne!(account.header_hash().unwrap(), base_hash);
+
+        let mut vault = base.clone();
+        vault.vault_id = "00000000000000000000000000000000".into();
+        assert_ne!(vault.header_hash().unwrap(), base_hash);
+
+        let mut kdf = base.clone();
+        kdf.kdf.m_kib += 1;
+        assert_ne!(kdf.header_hash().unwrap(), base_hash);
+
+        let mut kdf_salt = base.clone();
+        kdf_salt.kdf.salt[0] ^= 0x01;
+        assert_ne!(kdf_salt.header_hash().unwrap(), base_hash);
+
+        let mut magic = base.clone();
+        magic.magic = "XCWP".into();
+        assert_ne!(magic.header_hash().unwrap(), base_hash);
+
+        let mut format = base.clone();
+        format.format = 2;
+        assert_ne!(format.header_hash().unwrap(), base_hash);
+    }
+
+    #[test]
+    fn payload_hash_fixed_vector_and_field_sensitivity() {
+        let blob = PayloadBlob {
+            nonce: [0x33; NONCE_LEN],
+            ciphertext: vec![0x44; 70],
+        };
+        assert_eq!(
+            blob.payload_hash_hex(),
+            "288ee68caf2301bbf6eee2e5ec088d579a9210ad37196fefeac3d7f2cec02266"
+        );
+
+        // nonce is not part of payload_hash
+        let mut other_nonce = blob.clone();
+        other_nonce.nonce = [0x99; NONCE_LEN];
+        assert_eq!(other_nonce.payload_hash(), blob.payload_hash());
+
+        // ciphertext byte change alters the hash
+        let mut flipped = blob.clone();
+        flipped.ciphertext[0] ^= 0x01;
+        assert_ne!(flipped.payload_hash(), blob.payload_hash());
+
+        // truncation alters the hash
+        let mut truncated = blob.clone();
+        truncated.ciphertext.pop();
+        assert_ne!(truncated.payload_hash(), blob.payload_hash());
+    }
+
+    #[test]
+    fn container_hash_accessors_agree() {
+        let container = sample_container();
+        assert_eq!(
+            container.header_hash_hex().unwrap(),
+            container.header().header_hash_hex().unwrap()
+        );
+        assert_eq!(
+            container.payload_hash_hex(),
+            container.payload.payload_hash_hex()
+        );
+    }
+
+    #[test]
+    fn rev_fixed_vector_is_sha256_of_whole_file_bytes() {
+        let container = sample_container();
+        let bytes = container.to_canonical_bytes().unwrap();
+        assert_eq!(bytes.len(), 628);
+        assert_eq!(
+            container_rev_hex(&bytes),
+            "93bba5acacbfdc0da11321e5e2f4019c357ea62f68de40c52277c582a6480bf4"
+        );
+        assert_eq!(container.rev_hex().unwrap(), container_rev_hex(&bytes));
+
+        // Any byte change in the serialized file changes rev, even a harmless-looking one.
+        let mut changed = bytes.clone();
+        changed.push(b' ');
+        assert_ne!(container_rev(&changed), container_rev(&bytes));
+    }
+
+    #[test]
+    fn prev_semantics_link_to_previous_payload_hash() {
+        let previous = sample_container();
+        let prev_hash = previous.payload_hash_hex();
+        let mut next = sample_container();
+        next.seq = 2;
+        next.prev = Some(prev_hash.clone());
+
+        let next_bytes = next.to_canonical_bytes().unwrap();
+        let parsed = parse_container(&next_bytes).unwrap();
+        assert_eq!(parsed.seq, 2);
+        assert_eq!(parsed.prev.as_deref(), Some(prev_hash.as_str()));
+        // The prev field participates in header_hash.
+        assert_ne!(parsed.header_hash(), previous.header_hash());
+        // First version has prev = null.
+        assert_eq!(previous.prev, None);
     }
 
     #[test]

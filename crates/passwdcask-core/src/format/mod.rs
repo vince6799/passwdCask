@@ -13,7 +13,8 @@
 pub mod container;
 
 pub use container::{
-    parse_container, ContainerHeader, KeyWrap, PayloadBlob, VaultContainer, FORMAT_VERSION, MAGIC,
+    container_rev, container_rev_hex, parse_container, ContainerHeader, KeyWrap, PayloadBlob,
+    VaultContainer, FORMAT_VERSION, MAGIC,
 };
 
 /// Errors returned by the container format layer.
