@@ -1,7 +1,8 @@
 //! T3.2b: RFC 4226 / RFC 6238 known-answer vectors and truncation checks.
 
 use passwdcask_core::totp::{
-    hotp_code, parse_otpauth_uri, TotpAlgorithm, TotpConfig, DEFAULT_PERIOD,
+    from_field_value, hotp_code, parse_otpauth_uri, TotpAlgorithm, TotpConfig, TotpError,
+    DEFAULT_PERIOD,
 };
 
 const SECRET_SHA1: &[u8] = b"12345678901234567890";
@@ -164,4 +165,125 @@ fn totp_period_60_and_algorithm_dispatch() {
         hotp_code(SECRET_SHA1, 1, 6, TotpAlgorithm::Sha256).unwrap(),
         hotp_code(SECRET_SHA1, 1, 6, TotpAlgorithm::Sha512).unwrap()
     );
+}
+
+#[test]
+fn totp_period_boundary_code_switches_exactly_at_boundary() {
+    let cfg = TotpConfig::new(SECRET_SHA1.to_vec(), 6, 30, TotpAlgorithm::Sha1).unwrap();
+    for k in [1u64, 2, 10, 1000] {
+        let boundary = k * 30;
+        let before = cfg.totp_code(boundary - 1);
+        let at = cfg.totp_code(boundary);
+        let after = cfg.totp_code(boundary + 1);
+        assert_eq!(
+            before,
+            hotp_code(SECRET_SHA1, k - 1, 6, TotpAlgorithm::Sha1).unwrap(),
+            "counter {} before boundary {boundary}",
+            k - 1
+        );
+        assert_eq!(
+            at,
+            hotp_code(SECRET_SHA1, k, 6, TotpAlgorithm::Sha1).unwrap(),
+            "counter {k} at boundary {boundary}"
+        );
+        assert_eq!(after, at, "code must stay stable after boundary {boundary}");
+    }
+
+    // Known SHA1 counter-0 -> counter-1 boundary at t=30 (period 30, 6 digits).
+    assert_eq!(cfg.totp_code(29), "755224");
+    assert_eq!(cfg.totp_code(30), "287082");
+    assert_eq!(cfg.totp_code(31), "287082");
+    assert_ne!(cfg.totp_code(29), cfg.totp_code(30));
+
+    // Period 60 boundary at t=60 (8 digits).
+    let cfg60 = TotpConfig::new(SECRET_SHA1.to_vec(), 8, 60, TotpAlgorithm::Sha1).unwrap();
+    assert_eq!(cfg60.totp_code(59), "84755224");
+    assert_eq!(cfg60.totp_code(60), "94287082");
+    assert_eq!(cfg60.totp_code(119), "94287082");
+    assert_eq!(
+        cfg60.totp_code(120),
+        hotp_code(SECRET_SHA1, 2, 8, TotpAlgorithm::Sha1).unwrap()
+    );
+}
+
+#[test]
+fn totp_remaining_countdown_and_bounds() {
+    for (period, digits) in [(30u64, 6u8), (60u64, 8u8)] {
+        let cfg =
+            TotpConfig::new(SECRET_SHA1.to_vec(), digits, period, TotpAlgorithm::Sha1).unwrap();
+        for t in 0..=(period * 3 + 5) {
+            let view = cfg.totp_view(t);
+            assert_eq!(view.period, period, "t={t}");
+            assert_eq!(view.code, cfg.totp_code(t), "t={t}");
+            assert!(
+                (1..=period).contains(&view.remaining),
+                "remaining {} out of 1..={period} at t={t}",
+                view.remaining
+            );
+            assert_eq!(view.remaining, period - (t % period), "t={t}");
+            assert_eq!((t % period) + view.remaining, period, "t={t}");
+        }
+
+        let before = cfg.totp_view(period - 1);
+        assert_eq!(before.remaining, 1, "period={period}");
+        let boundary = cfg.totp_view(period);
+        assert_eq!(boundary.remaining, period, "period={period}");
+        assert_ne!(before.code, boundary.code, "period={period}");
+        let after = cfg.totp_view(period + 1);
+        assert_eq!(after.remaining, period - 1, "period={period}");
+        assert_eq!(after.code, boundary.code, "period={period}");
+    }
+}
+
+#[test]
+fn totp_invalid_input_error_cases() {
+    let errors: [TotpError; 8] = [
+        from_field_value("").unwrap_err(),
+        from_field_value("https://example.invalid/x?secret=JBSWY3DPEHPK3PXP").unwrap_err(),
+        from_field_value("secret=").unwrap_err(),
+        parse_otpauth_uri("otpauth://hotp/alice?secret=JBSWY3DPEHPK3PXP").unwrap_err(),
+        parse_otpauth_uri("otpauth://totp/alice?secret=!!!").unwrap_err(),
+        parse_otpauth_uri("otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP&digits=7").unwrap_err(),
+        parse_otpauth_uri("otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP&period=0").unwrap_err(),
+        parse_otpauth_uri("otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP&algorithm=MD5")
+            .unwrap_err(),
+    ];
+    let checks: [fn(&TotpError) -> bool; 8] = [
+        |e| matches!(e, TotpError::InvalidParameter(_)),
+        |e| matches!(e, TotpError::InvalidUri(_)),
+        |e| matches!(e, TotpError::InvalidSecret(_)),
+        |e| matches!(e, TotpError::InvalidUri(_)),
+        |e| matches!(e, TotpError::InvalidBase32(_)),
+        |e| matches!(e, TotpError::InvalidDigits(7)),
+        |e| matches!(e, TotpError::InvalidPeriod(0)),
+        |e| matches!(e, TotpError::InvalidAlgorithm(_)),
+    ];
+    for (err, check) in errors.iter().zip(checks) {
+        assert!(check(err), "unexpected error: {err:?}");
+    }
+
+    // Duplicate parameter and malformed numeric parameters.
+    assert!(matches!(
+        from_field_value("secret=JBSWY3DPEHPK3PXP&secret=JBSWY3DPEHPK3PXP"),
+        Err(TotpError::InvalidParameter(_))
+    ));
+    assert!(matches!(
+        from_field_value("secret=JBSWY3DPEHPK3PXP&digits=abc"),
+        Err(TotpError::InvalidParameter(_))
+    ));
+    assert!(matches!(
+        from_field_value("secret=JBSWY3DPEHPK3PXP&period=-5"),
+        Err(TotpError::InvalidParameter(_))
+    ));
+
+    // Error messages never echo the secret material.
+    let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    let err = from_field_value(&format!("secret={secret}&digits=7")).unwrap_err();
+    let msg = err.to_string();
+    assert!(!msg.contains(secret), "{msg}");
+    let err = parse_otpauth_uri(&format!(
+        "otpauth://totp/alice?secret={secret}&period=999999"
+    ))
+    .unwrap_err();
+    assert!(!err.to_string().contains(secret), "{err}");
 }
