@@ -58,7 +58,7 @@
 
 `text` / `concealed` / `url` / `email` / `phone` / `date` / `totp` / `password` / `attachment`。
 未知值拒绝。
-`totp` 的 `value` 存放 `otpauth://` URI 或 `key=value&...`（E3 `T3.4a` 将增补 TOTP 字段规范节）。
+`totp` 的 `value` 存放 `otpauth://` URI 或 `key=value&...`（详见 §5 TOTP 字段规范）。
 `attachment` 只存引用，附件内容不进负载（MVP-0 不支持附件）。
 
 ### 1.6 限制与校验（T2.3a）
@@ -199,3 +199,64 @@ magic, format, account_id, vault_id, seq, prev, kdf, key_wrap, payload
   - 属性测试：`tests/format_props.rs`（任意字节/类 JSON/截断/单字节与多字节变更/2 MiB 超大输入均不 panic，返回 Err）。
   - 夹具与 golden：`tests/fixtures/*.cblob` + `tests/format_golden.rs`；生成器：`tests/fixtures_gen.rs`（`--ignored` 重新生成，普通测试校验逐字节确定性）。
   - 上限校验：`src/vault.rs` 单元测试（字段数/条目数/字符串/单条序列化上限）与 `format_vectors` 的越限拒绝用例。
+
+## 5. TOTP 字段规范（T3.4a）
+
+对应实现与测试：`crates/passwdcask-core/src/totp.rs`、`tests/totp_vectors.rs`。
+
+### 5.1 字段值格式
+
+`FieldKind::Totp` 的 `value` 字符串接受两种形式（首尾空白忽略）：
+
+1. **完整 URI**：`otpauth://totp/LABEL?PARAMS`
+   - scheme 与 host 大小写不敏感；仅支持 `totp`（`hotp` 拒绝）。
+   - `LABEL` 为 `Issuer:account` 或 `account`（percent 编码解码；`+` 在路径中按字面量处理）。
+     若含 `:`，左侧为 issuer（空则无），右侧为 account；account 不能为空。
+   - `?PARAMS` 见 5.1.1；不能含 `#fragment`。
+2. **参数串**：`key=value&key=value...`（可带前导 `?`；无 URI 前缀）
+   - 与 URI 的 query 参数相同；必须包含 `secret`；不含 account/issuer 概念，只解析为 `TotpConfig`。
+
+#### 5.1.1 参数
+
+| 参数 | 必填 | 默认 | 取值 |
+|---|---|---|---|
+| `secret` | 是 | — | Base32（见 5.2）；解码后 1..=128 字节 |
+| `issuer` | 否 | 无 | 任意字符串；URI 中若与 label 前缀同时存在，以 query 参数为准 |
+| `digits` | 否 | `6` | `6` 或 `8` |
+| `period` | 否 | `30` | 整数秒，`1..=3600`（生成器/UI 常规用 30/60） |
+| `algorithm` | 否 | `SHA1` | `SHA1` / `SHA256` / `SHA512`（大小写不敏感） |
+
+- 参数名大小写不敏感；值按 percent 编码解码，query 中 `+` 表示空格。
+- 未知参数忽略（向前兼容）；已知参数重复出现 → `InvalidParameter`。
+- 数值参数非数字或越界 → `InvalidParameter` / `InvalidDigits(n)` / `InvalidPeriod(n)`。
+- 缺少 `secret` 或参数为空 → `InvalidUri` / `InvalidSecret`。
+- 错误消息不回显 secret；`TotpConfig` 与 `TotpView` 的 `Debug` 分别对 secret 与 code 脱敏（`[REDACTED]`）。
+
+### 5.2 Base32 解码
+
+RFC 4648 字母表 `A-Z2-7`，容错规则：
+
+- 容忍：无 `=` padding（或任意尾部 `=`）、小写、任意 ASCII 空白（空格/制表/换行）；
+- 拒绝：非字母表字符、`=` 后仍有数据字符、数据长度 mod 8 ∈ {1,3,6}、尾部未用填充位非 0（`InvalidBase32`）；
+- 解码结果为空 → `InvalidSecret`；超过 128 字节 → `InvalidSecret`。
+
+### 5.3 计算（RFC 4226 / RFC 6238）
+
+- `counter = floor(now_secs / period)`；`now_secs` 由调用方注入（Cli/UI/测试）。
+- HMAC-SHA1/256/512(key=secret, msg=counter 的 8 字节大端表示)。
+- 动态截断：`offset = mac[last] & 0x0f`；取 `mac[offset..offset+4]` 大端 u32，屏蔽最高位（`& 0x7fff_ffff`），`code = value % 10^digits`，十进制零填充到 `digits` 位。
+- RFC 4226（HOTP）与 RFC 6238 附录 B（SHA1/SHA256/SHA512，8 位）向量全部在 `tests/totp_vectors.rs` 验证；含 `10^6` 与 `10^8` 截断关系与零填充检查。
+
+### 5.4 `TotpView`
+
+`TotpConfig::totp_view(now_secs) -> TotpView { code, remaining, period }`：
+
+- `code`：当前周期的零填充验证码（同 `totp_code`）。
+- `remaining = period - (now_secs % period)`，范围 **`1..=period`**（周期边界 `now % period == 0` 时显示新周期的完整秒数 `period`，不出现 0）。
+- `period`：配置的周期秒数。
+- 验证码在 `now_secs` 为 `period` 整数倍时精确切换（边界前后测试见 `tests/totp_vectors.rs`）。
+
+### 5.5 错误码（`TotpError`）
+
+`InvalidUri(String)` / `InvalidBase32(String)` / `InvalidParameter(String)` / `InvalidSecret(String)` /
+`InvalidDigits(u8)` / `InvalidPeriod(u64)` / `InvalidAlgorithm(String)`。
