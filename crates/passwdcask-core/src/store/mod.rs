@@ -6,4 +6,7 @@
 
 pub mod paths;
 
-pub use paths::{ensure_private_dir, write_private_file, AppPaths, PathError};
+pub use paths::{
+    ensure_private_dir, write_private_file, AppPaths, PathError, APP_DIR_NAME, CONFIG_FILE_NAME,
+    DATABASE_FILE_NAME,
+};

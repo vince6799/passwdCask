@@ -14,7 +14,7 @@
 | E2 Vault 容器格式 v1 | ✅ 2026-12-29 | 11/11 完成；`docs/FORMAT.md` 定稿 |
 | E3 TOTP | ✅ 2026-12-29 | 7/7 完成 |
 | E4 密码生成器 | ✅ 2026-12-30 | 8/8 完成（T4.2c 与 T4.3a 合并于 `a2ade0b`） |
-| E5 本地存储与会话 | 🟨 进行中（1/13） | T5.1a 完成；T5.1b 下一项 |
+| E5 本地存储与会话 | 🟨 进行中（2/13） | T5.1b 完成；T5.2a 下一项 |
 | E6–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -99,7 +99,7 @@
 | ID | 状态 | 微任务 | 交付物 / 改动 | 验收 | 估算 |
 |---|---|---|---|---|---|
 | T5.1a | [x] | `paths.rs`：config/data 目录解析（`dirs` + `--home` 覆盖）+ Unix 0700/0600 创建助手 | `core/src/store/paths.rs`（store 改为目录模块） | `cargo test -p passwdcask-core store` | 0.75h |
-| T5.1b | [ ] | 路径/权限测试（临时目录布局、权限位） | `tests/store_paths.rs` | 绿 | 0.5h |
+| T5.1b | [x] | 路径/权限测试（临时目录布局、权限位） | `tests/store_paths.rs` | 绿 | 0.5h |
 | T5.2a | [ ] | SQLite schema + `user_version` 迁移：`meta`/`blobs(vault_id,rev,seq,source,created_at,bytes)`/`sync_state`/`attempts` | `core/src/store/db.rs` | 建库/重开测试 | 1.5h |
 | T5.2b | [ ] | DAO：blob 写入/读取/最新/历史 rev（保留最近 N）/删除；sync_state 读写；attempts 计数 | `store/db.rs` | 单测 | 1.5h |
 | T5.2c | [ ] | 迁移幂等 + 重开库 + 事务回滚测试 | `tests/store_db.rs` | 绿 | 0.5h |
