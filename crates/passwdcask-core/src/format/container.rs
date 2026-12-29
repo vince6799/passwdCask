@@ -324,6 +324,9 @@ pub fn seal(
     seq: u64,
     prev: Option<&str>,
 ) -> Result<VaultContainer, FormatError> {
+    vault
+        .validate()
+        .map_err(|e| FormatError::BadPayload(format!("vault validation failed: {e}")))?;
     let header = ContainerHeader::new(
         vault.account_id.clone(),
         vault.id.clone(),
@@ -402,6 +405,9 @@ pub fn open(ak: &SymKey, bytes: &[u8]) -> Result<OpenedContainer, FormatError> {
             vault.schema
         )));
     }
+    vault
+        .validate()
+        .map_err(|e| FormatError::BadPayload(format!("vault validation failed: {e}")))?;
     if vault.id != container.vault_id || vault.account_id != container.account_id {
         return Err(FormatError::BadPayload(
             "vault id/account_id does not match container header".into(),

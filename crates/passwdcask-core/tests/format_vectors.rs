@@ -7,7 +7,9 @@ use passwdcask_core::format::{
     container_rev_hex, open, parse_container, seal, ContainerHeader, FormatError, KeyWrap,
     OpenedContainer, PayloadBlob, VaultContainer, FORMAT_VERSION, MAGIC,
 };
-use passwdcask_core::vault::{Category, Field, FieldKind, Item, Vault, VAULT_SCHEMA_VERSION};
+use passwdcask_core::vault::{
+    Category, Field, FieldKind, Item, Vault, MAX_TITLE_LEN, VAULT_SCHEMA_VERSION,
+};
 
 const ACCOUNT_HEX: &str = "00112233445566778899aabbccddeeff";
 const VAULT_HEX: &str = "ffeeddccbbaa99887766554433221100";
@@ -367,4 +369,31 @@ fn format_nonce_length_constant_is_24_bytes() {
     assert!(json.contains(&"0".repeat(48)), "{json}");
     let parsed: KeyWrap = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed, kw);
+}
+
+#[test]
+fn format_open_and_seal_reject_vault_exceeding_limits() {
+    // seal() refuses to create a container from an invalid vault.
+    let mut too_long_title = fixed_vault();
+    too_long_title.items[0].title = "t".repeat(MAX_TITLE_LEN + 1);
+    match seal(&fixed_ak(), &fixed_kdf(), &too_long_title, 1, None) {
+        Err(FormatError::BadPayload(msg)) => {
+            assert!(msg.contains("vault validation failed"), "{msg}")
+        }
+        other => panic!("expected BadPayload, got {other:?}"),
+    }
+
+    // open() rejects an untrusted container whose payload exceeds limits
+    // (crafted without seal() to simulate a malicious remote writer).
+    let mut over_limit = fixed_vault();
+    over_limit.items[0].fields = (0..201)
+        .map(|i| Field::new(format!("f{i}"), FieldKind::Text, "l", ""))
+        .collect();
+    let header = ContainerHeader::new(ACCOUNT_HEX, VAULT_HEX, 1, None, fixed_kdf());
+    let container = seal_raw(
+        &fixed_ak(),
+        header,
+        &serde_json::to_vec(&over_limit).unwrap(),
+    );
+    assert_bad_payload(&canonical(&container), "too many fields");
 }

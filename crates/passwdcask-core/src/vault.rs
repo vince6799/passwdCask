@@ -24,6 +24,83 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+/// Maximum number of items in a vault (including tombstones).
+pub const MAX_ITEMS: usize = 50_000;
+/// Maximum number of fields in a single item.
+pub const MAX_FIELDS_PER_ITEM: usize = 200;
+/// Maximum serialized size of a single item in bytes (100 KiB).
+pub const MAX_ITEM_SERIALIZED_BYTES: usize = 100 * 1024;
+/// Maximum vault name length in UTF-8 bytes.
+pub const MAX_VAULT_NAME_LEN: usize = 256;
+/// Maximum identifier length (`vault.id`, `account_id`, `item.id`, `field.id`) in UTF-8 bytes.
+pub const MAX_ID_LEN: usize = 64;
+/// Maximum item title length in UTF-8 bytes.
+pub const MAX_TITLE_LEN: usize = 1024;
+/// Maximum item notes length in UTF-8 bytes.
+pub const MAX_NOTES_LEN: usize = 16 * 1024;
+/// Maximum field label length in UTF-8 bytes.
+pub const MAX_FIELD_LABEL_LEN: usize = 256;
+/// Maximum field value length in UTF-8 bytes.
+pub const MAX_FIELD_VALUE_LEN: usize = 64 * 1024;
+/// Maximum tag length in UTF-8 bytes.
+pub const MAX_TAG_LEN: usize = 128;
+
+/// Validation errors for vault payload limits (see [`Vault::validate`]).
+///
+/// Error messages report lengths/counts and field names only, never values.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum VaultError {
+    /// The vault has more than [`MAX_ITEMS`] items.
+    #[error("too many items: {count} exceeds max {max}")]
+    TooManyItems {
+        /// Actual item count.
+        count: usize,
+        /// Allowed maximum.
+        max: usize,
+    },
+    /// An item has more than [`MAX_FIELDS_PER_ITEM`] fields.
+    #[error("item {item_id}: too many fields ({count} exceeds max {max})")]
+    TooManyFields {
+        /// Item identifier (not secret).
+        item_id: String,
+        /// Actual field count.
+        count: usize,
+        /// Allowed maximum.
+        max: usize,
+    },
+    /// A single item serializes to more than [`MAX_ITEM_SERIALIZED_BYTES`].
+    #[error("item {item_id}: serialized size {size} exceeds max {max} bytes")]
+    ItemTooLarge {
+        /// Item identifier (not secret).
+        item_id: String,
+        /// Actual serialized size in bytes.
+        size: usize,
+        /// Allowed maximum.
+        max: usize,
+    },
+    /// A string exceeds its length limit (UTF-8 bytes).
+    #[error("{field} too long: {len} bytes exceeds max {max}")]
+    StringTooLong {
+        /// Name/path of the offending field.
+        field: &'static str,
+        /// Actual length in UTF-8 bytes.
+        len: usize,
+        /// Allowed maximum.
+        max: usize,
+    },
+    /// Serializing an item for the size check failed.
+    #[error("item serialization failed: {0}")]
+    Serialize(String),
+}
+
+fn check_str_len(field: &'static str, value: &str, max: usize) -> Result<(), VaultError> {
+    let len = value.len();
+    if len > max {
+        return Err(VaultError::StringTooLong { field, len, max });
+    }
+    Ok(())
+}
+
 /// Built-in item categories (serialized as `snake_case`; unknown values are rejected).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -232,6 +309,55 @@ impl Vault {
     pub fn item_mut(&mut self, id: &str) -> Option<&mut Item> {
         self.items.iter_mut().find(|item| item.id == id)
     }
+
+    /// Validate structural limits (see the `MAX_*` constants).
+    ///
+    /// Checks (in order): item count, vault string lengths, then for each item
+    /// its string lengths, field count, and serialized size. The serialized
+    /// size check uses compact JSON (the same encoding stored in a container).
+    pub fn validate(&self) -> Result<(), VaultError> {
+        if self.items.len() > MAX_ITEMS {
+            return Err(VaultError::TooManyItems {
+                count: self.items.len(),
+                max: MAX_ITEMS,
+            });
+        }
+        check_str_len("vault.id", &self.id, MAX_ID_LEN)?;
+        check_str_len("vault.account_id", &self.account_id, MAX_ID_LEN)?;
+        check_str_len("vault.name", &self.name, MAX_VAULT_NAME_LEN)?;
+
+        for item in &self.items {
+            check_str_len("item.id", &item.id, MAX_ID_LEN)?;
+            check_str_len("item.title", &item.title, MAX_TITLE_LEN)?;
+            check_str_len("item.notes", &item.notes, MAX_NOTES_LEN)?;
+            for tag in &item.tags {
+                check_str_len("item.tag", tag, MAX_TAG_LEN)?;
+            }
+            if item.fields.len() > MAX_FIELDS_PER_ITEM {
+                return Err(VaultError::TooManyFields {
+                    item_id: item.id.clone(),
+                    count: item.fields.len(),
+                    max: MAX_FIELDS_PER_ITEM,
+                });
+            }
+            for field in &item.fields {
+                check_str_len("field.id", &field.id, MAX_ID_LEN)?;
+                check_str_len("field.label", &field.label, MAX_FIELD_LABEL_LEN)?;
+                check_str_len("field.value", &field.value, MAX_FIELD_VALUE_LEN)?;
+            }
+            let size = serde_json::to_vec(item)
+                .map_err(|e| VaultError::Serialize(e.to_string()))?
+                .len();
+            if size > MAX_ITEM_SERIALIZED_BYTES {
+                return Err(VaultError::ItemTooLarge {
+                    item_id: item.id.clone(),
+                    size,
+                    max: MAX_ITEM_SERIALIZED_BYTES,
+                });
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -436,5 +562,195 @@ mod tests {
         assert_eq!(field.kind, FieldKind::Email);
         assert_eq!(field.label, "Mail");
         assert_eq!(field.value, "a@example.invalid");
+    }
+
+    #[test]
+    fn validate_accepts_fixture_and_enforces_field_count_limit() {
+        let mut vault = Vault::new("vault-1", "account-1", "Personal", 1);
+        let mut item = Item::new("item-1", "Example", Category::Login, 1);
+        item.fields = (0..MAX_FIELDS_PER_ITEM)
+            .map(|i| Field::new(format!("f{i}"), FieldKind::Text, "l", ""))
+            .collect();
+        vault.items.push(item);
+        assert_eq!(vault.validate(), Ok(()));
+
+        let extra = Field::new("f-extra", FieldKind::Text, "l", "");
+        vault.items[0].fields.push(extra);
+        assert_eq!(
+            vault.validate(),
+            Err(VaultError::TooManyFields {
+                item_id: "item-1".into(),
+                count: MAX_FIELDS_PER_ITEM + 1,
+                max: MAX_FIELDS_PER_ITEM,
+            })
+        );
+    }
+
+    #[test]
+    fn validate_enforces_serialized_item_size_limit() {
+        let mut vault = Vault::new("vault-1", "account-1", "Personal", 1);
+        let mut item = Item::new("item-1", "Big", Category::SecureNote, 1);
+        item.fields = (0..90)
+            .map(|i| Field::new(format!("f{i}"), FieldKind::Text, "l", "x".repeat(1000)))
+            .collect();
+        vault.items.push(item.clone());
+        assert_eq!(vault.validate(), Ok(()));
+
+        // 150 fields × ~1 KB exceed 100 KiB while staying under the per-field/count limits.
+        item.fields = (0..150)
+            .map(|i| Field::new(format!("f{i}"), FieldKind::Text, "l", "x".repeat(1000)))
+            .collect();
+        vault.items[0] = item;
+        match vault.validate() {
+            Err(VaultError::ItemTooLarge { item_id, size, max }) => {
+                assert_eq!(item_id, "item-1");
+                assert_eq!(max, MAX_ITEM_SERIALIZED_BYTES);
+                assert!(size > MAX_ITEM_SERIALIZED_BYTES);
+                assert_eq!(size, serde_json::to_vec(&vault.items[0]).unwrap().len());
+            }
+            other => panic!("expected ItemTooLarge, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_enforces_item_count_limit() {
+        let mut vault = Vault::new("vault-1", "account-1", "Personal", 1);
+        vault.items = (0..MAX_ITEMS)
+            .map(|i| Item::new(format!("i{i}"), "t", Category::Login, 1))
+            .collect();
+        assert_eq!(vault.validate(), Ok(()));
+
+        vault
+            .items
+            .push(Item::new("one-too-many", "t", Category::Login, 1));
+        assert_eq!(
+            vault.validate(),
+            Err(VaultError::TooManyItems {
+                count: MAX_ITEMS + 1,
+                max: MAX_ITEMS,
+            })
+        );
+    }
+
+    fn assert_string_limit(field: &'static str, max: usize, build: impl Fn(usize) -> Vault) {
+        assert_eq!(
+            build(max).validate(),
+            Ok(()),
+            "{field} at limit {} must pass",
+            max
+        );
+        match build(max + 1).validate() {
+            Err(VaultError::StringTooLong {
+                field: got,
+                len,
+                max: got_max,
+            }) => {
+                assert_eq!(got, field);
+                assert_eq!(len, max + 1);
+                assert_eq!(got_max, max);
+            }
+            other => panic!("expected StringTooLong for {field}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_enforces_all_string_length_limits() {
+        assert_string_limit("vault.id", MAX_ID_LEN, |n| {
+            Vault::new("v".repeat(n), "a", "n", 1)
+        });
+        assert_string_limit("vault.account_id", MAX_ID_LEN, |n| {
+            Vault::new("v", "a".repeat(n), "n", 1)
+        });
+        assert_string_limit("vault.name", MAX_VAULT_NAME_LEN, |n| {
+            Vault::new("v", "a", "n".repeat(n), 1)
+        });
+        assert_string_limit("item.id", MAX_ID_LEN, |n| {
+            let mut vault = Vault::new("v", "a", "n", 1);
+            vault
+                .items
+                .push(Item::new("i".repeat(n), "t", Category::Login, 1));
+            vault
+        });
+        assert_string_limit("item.title", MAX_TITLE_LEN, |n| {
+            let mut vault = Vault::new("v", "a", "n", 1);
+            vault
+                .items
+                .push(Item::new("i", "t".repeat(n), Category::Login, 1));
+            vault
+        });
+        assert_string_limit("item.notes", MAX_NOTES_LEN, |n| {
+            let mut vault = Vault::new("v", "a", "n", 1);
+            let mut item = Item::new("i", "t", Category::Login, 1);
+            item.notes = "n".repeat(n);
+            vault.items.push(item);
+            vault
+        });
+        assert_string_limit("item.tag", MAX_TAG_LEN, |n| {
+            let mut vault = Vault::new("v", "a", "n", 1);
+            let mut item = Item::new("i", "t", Category::Login, 1);
+            item.tags.push("x".repeat(n));
+            vault.items.push(item);
+            vault
+        });
+        assert_string_limit("field.id", MAX_ID_LEN, |n| {
+            let mut vault = Vault::new("v", "a", "n", 1);
+            let mut item = Item::new("i", "t", Category::Login, 1);
+            item.fields
+                .push(Field::new("f".repeat(n), FieldKind::Text, "l", ""));
+            vault.items.push(item);
+            vault
+        });
+        assert_string_limit("field.label", MAX_FIELD_LABEL_LEN, |n| {
+            let mut vault = Vault::new("v", "a", "n", 1);
+            let mut item = Item::new("i", "t", Category::Login, 1);
+            item.fields
+                .push(Field::new("f", FieldKind::Text, "l".repeat(n), ""));
+            vault.items.push(item);
+            vault
+        });
+        assert_string_limit("field.value", MAX_FIELD_VALUE_LEN, |n| {
+            let mut vault = Vault::new("v", "a", "n", 1);
+            let mut item = Item::new("i", "t", Category::Login, 1);
+            item.fields
+                .push(Field::new("f", FieldKind::Concealed, "l", "v".repeat(n)));
+            vault.items.push(item);
+            vault
+        });
+    }
+
+    #[test]
+    fn validate_measures_utf8_bytes_not_characters() {
+        // 85 CJK chars = 255 bytes (passes 256-byte limit); 86 chars = 258 bytes (fails).
+        let mut pass = Vault::new("v", "a", "密".repeat(85), 1);
+        assert_eq!(pass.validate(), Ok(()));
+
+        pass.name = "密".repeat(86);
+        match pass.validate() {
+            Err(VaultError::StringTooLong { field, len, max }) => {
+                assert_eq!(field, "vault.name");
+                assert_eq!(len, 258);
+                assert_eq!(max, MAX_VAULT_NAME_LEN);
+            }
+            other => panic!("expected StringTooLong, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn validate_errors_do_not_include_field_values() {
+        let secret = "VERY-LONG-FAKE-SECRET-1234567890";
+        let mut vault = Vault::new("v", "a", "n", 1);
+        let mut item = Item::new("i", "t", Category::Login, 1);
+        item.fields.push(Field::new(
+            "f",
+            FieldKind::Password,
+            "l",
+            format!("{secret}{}", "x".repeat(MAX_FIELD_VALUE_LEN)),
+        ));
+        vault.items.push(item);
+        let err = vault.validate().unwrap_err();
+        let text = err.to_string();
+        assert!(!text.contains(secret), "{text}");
+        assert!(!text.contains("xxxx"), "{text}");
+        assert!(text.contains("field.value"), "{text}");
     }
 }

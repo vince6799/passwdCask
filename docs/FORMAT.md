@@ -61,10 +61,25 @@
 `totp` 的 `value` 存放 `otpauth://` URI 或 `key=value&...`（详见 E3 的 TOTP 规范节）。
 `attachment` 只存引用，附件内容不进负载（MVP-0 不支持附件）。
 
-### 1.6 当前限制
+### 1.6 限制与校验（T2.3a）
 
-T2.3a 将加入并校验：字段数 ≤ 200、条目 ≤ 50 000、字符串长度上限、单条序列化 ≤ 100 KiB。
-`Vault::validate()` 在 T2.3a 实现。
+`Vault::validate()` 与 `seal`/`open` 都会校验以下限制（冲突/越界返回 `VaultError`，容器层映射为 `BadPayload`）：
+
+| 常量 | 值 | 说明 |
+|---|---|---|
+| `MAX_ITEMS` | 50 000 | 条目总数（含 tombstone） |
+| `MAX_FIELDS_PER_ITEM` | 200 | 单条目字段数 |
+| `MAX_ITEM_SERIALIZED_BYTES` | 100 KiB（102 400 B） | 单条目紧凑 JSON 序列化字节数 |
+| `MAX_VAULT_NAME_LEN` | 256 B | vault `name`（UTF-8 字节） |
+| `MAX_ID_LEN` | 64 B | `vault.id`/`account_id`/`item.id`/`field.id` |
+| `MAX_TITLE_LEN` | 1024 B | `item.title` |
+| `MAX_NOTES_LEN` | 16 KiB | `item.notes` |
+| `MAX_FIELD_LABEL_LEN` | 256 B | `field.label` |
+| `MAX_FIELD_VALUE_LEN` | 64 KiB | `field.value` |
+| `MAX_TAG_LEN` | 128 B | 单个 tag |
+
+- 长度均按 UTF-8 字节计。校验顺序：条目总数 → vault 字符串 → 逐条目（字符串、标签、字段数、字段字符串、单条序列化大小）。
+- `VaultError`：`TooManyItems{count,max}` / `TooManyFields{item_id,count,max}` / `ItemTooLarge{item_id,size,max}` / `StringTooLong{field,len,max}` / `Serialize(String)`。错误消息只含长度/数量/字段名，不含字段值。
 
 ### 1.7 示例（假数据）
 
