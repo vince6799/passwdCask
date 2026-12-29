@@ -62,7 +62,7 @@
 | T2.3b | [x] | proptest：任意/截断/超大字节喂 `open` 不 panic（返回 Err） | `tests/format_props.rs` | `cargo test -p passwdcask-core format` | 0.75h |
 | T2.4a | [x] | 确定性夹具构造（`seal_deterministic`，`#[doc(hidden)]`）+ 生成 3 个 `.cblob` 夹具（single/multi/tombstone）并提交 | `core/tests/fixtures/*.cblob`、`tests/fixtures_gen.rs`（`--ignored` 或环境变量触发） | 夹具存在且 `git status` 干净 | 0.75h |
 | T2.4b | [ ] | golden 测试：open 夹具并对 account/vault/条目字段断言 | `tests/format_golden.rs` | `cargo test -p passwdcask-core format_golden` | 0.5h |
-| T2.5a | [ ] | `docs/FORMAT.md` 定稿：容器字段、AAD、hash、seq/prev、限制、错误码、Vault/Item/Field/TOTP 字段、夹具说明 | `docs/FORMAT.md` | 与实现逐条一致 | 1h |
+| T2.5a | [x] | `docs/FORMAT.md` 定稿：容器字段、AAD、hash、seq/prev、限制、错误码、Vault/Item/Field/TOTP 字段、夹具说明 | `docs/FORMAT.md` | 与实现逐条一致 | 1h |
 
 ## E3 TOTP（7 个微任务，≈8h）
 

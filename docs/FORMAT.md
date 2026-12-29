@@ -1,7 +1,7 @@
 # passwdCask 容器格式（FORMAT.md）— v1
 
-> 状态：草稿（E2 进行中；T2.5a 定稿）。对应实现：`crates/passwdcask-core/src/format/` 与 `src/vault.rs`。
-> 任何改动必须同步本文档与夹具/向量测试。
+> 状态：**定稿 v1（E2 完成，T2.5a）**。对应实现：`crates/passwdcask-core/src/format/`（`container.rs`/`error.rs`/`mod.rs`）与 `src/vault.rs`；测试：`tests/format_vectors.rs`、`tests/format_golden.rs`、`tests/format_props.rs`、`tests/fixtures_gen.rs`。
+> 任何改动必须同步本文档与夹具/向量测试；不兼容改动必须提升 `format`/`schema` 版本。
 
 ## 1. Vault 负载（T2.1a）
 
@@ -58,7 +58,7 @@
 
 `text` / `concealed` / `url` / `email` / `phone` / `date` / `totp` / `password` / `attachment`。
 未知值拒绝。
-`totp` 的 `value` 存放 `otpauth://` URI 或 `key=value&...`（详见 E3 的 TOTP 规范节）。
+`totp` 的 `value` 存放 `otpauth://` URI 或 `key=value&...`（E3 `T3.4a` 将增补 TOTP 字段规范节）。
 `attachment` 只存引用，附件内容不进负载（MVP-0 不支持附件）。
 
 ### 1.6 限制与校验（T2.3a）
@@ -84,7 +84,7 @@
 ### 1.7 示例（假数据）
 
 ```json
-{"schema":1,"id":"vault-1","account_id":"account-1","name":"Personal","items":[{"id":"item-1","title":"Example","category":"login","fields":[{"id":"f-username","kind":"text","label":"Username","value":"alice"},{"id":"f-password","kind":"password","label":"Password","value":"not-a-real-secret"}],"tags":[],"favorite":false,"notes":"","created_at":1700000001,"updated_at":1700000001}],"created_at":1700000000,"updated_at":1700000001}
+{"schema":1,"id":"ffeeddccbbaa99887766554433221100","account_id":"00112233445566778899aabbccddeeff","name":"Personal","items":[{"id":"item-1","title":"Example","category":"login","fields":[{"id":"f-username","kind":"text","label":"Username","value":"alice"},{"id":"f-password","kind":"password","label":"Password","value":"not-a-real-secret"}],"tags":[],"favorite":false,"notes":"","created_at":1700000001,"updated_at":1700000001}],"created_at":1700000000,"updated_at":1700000001}
 ```
 
 ## 2. 容器结构（T2.1b / T2.1c）
@@ -113,9 +113,10 @@ magic, format, account_id, vault_id, seq, prev, kdf, key_wrap, payload
 | `key_wrap` | `KeyWrap` | `{nonce, ciphertext}`，被 AK 包裹的随机 32 B Vault Key（XChaCha20-Poly1305，密文含 16 B tag） |
 | `payload` | `PayloadBlob` | `{nonce, ciphertext}`，整包 Vault 负载（XChaCha20-Poly1305，密文含 16 B tag） |
 
-- 所有 `nonce` 均为 24 B（48 位 hex）；`ciphertext` 为 hex 编码的密文+tag。
+- 所有 `nonce` 均为 24 B（48 位 hex）；`ciphertext` 为 hex 编码的密文+tag（`key_wrap.ciphertext` 正常为 32 B VK + 16 B tag = 48 B；`payload.ciphertext` ≥ 16 B）。
+- 规范编码由 `serde_json` 紧凑序列化产生：UTF-8、固定字段顺序、无空白/尾随换行；非 ASCII 字符按 UTF-8 原样输出（仅控制字符/引号/反斜杠转义）。
 - 所有字段始终出现；`prev` 首版写 `null`（不用省略/`skip_serializing_if`）。
-- 严格解析：拒绝未知字段（含嵌套 `kdf`/`key_wrap`/`payload`）、未知枚举值、尾随字节，并要求输入字节与重新规范编码**逐字节一致**（多余空白/换行/不同字段顺序均拒绝，归为 `InvalidJson`）。
+- 严格解析：拒绝未知字段（含嵌套 `kdf`/`key_wrap`/`payload`）、重复字段、未知枚举值、尾随字节，并要求输入字节与重新规范编码**逐字节一致**（多余空白/换行/不同字段顺序均拒绝，归为 `InvalidJson`）。
 
 ### 2.2 哈希与 AAD
 
@@ -125,6 +126,7 @@ magic, format, account_id, vault_id, seq, prev, kdf, key_wrap, payload
 - `payload_hash = SHA-256(payload.ciphertext)`（**只哈希密文字节，不含 nonce**，hex 输出）。
 - 下一版的 `prev = 上一版 payload_hash`（hex）；首版 `prev = null`。
 - `rev = SHA-256(整文件字节)`（hex，64 字符）。不在文件内存储，由读取方对原始字节计算；用于远端条件写与拉取校验。
+- `seq`/`prev`：首版 `seq=1, prev=null`；每次内容变更生成新容器 `seq+1` 且 `prev=上一版 payload_hash`；回退/链校验由同步引擎（E6 `T6.5a`）负责。
 
 ### 2.3 测试固定向量（T2.1c）
 
@@ -155,7 +157,7 @@ magic, format, account_id, vault_id, seq, prev, kdf, key_wrap, payload
 2. 计算 `rev = sha256(bytes)` 与 `header_hash`。
 3. `unwrap_key(ak, key_wrap, aad=header_hash)` 得到 VK（失败 `BadKeyWrap`）。
 4. `open_sealed(VK, payload, aad=header_hash)` 解出负载明文（失败 `BadPayload`），明文缓冲用后清零。
-5. 严格解析 `Vault`（未知字段拒绝）；校验 `schema == 1`、`vault.id == vault_id`、`vault.account_id == account_id`（失败 `BadPayload`）。
+5. 严格解析 `Vault`（未知字段拒绝）；校验 `schema == 1`、`Vault::validate()`、`vault.id == vault_id`、`vault.account_id == account_id`（失败 `BadPayload`）。
 6. 返回 `OpenedContainer`：`seq`、`prev` 来自 header，`payload_hash = sha256(payload.ciphertext)`（hex），`rev = sha256(整文件字节)`（hex）。
 
 ### 2.6 错误映射（T2.2c）
@@ -165,7 +167,7 @@ magic, format, account_id, vault_id, seq, prev, kdf, key_wrap, payload
 | `BadMagic` | `magic != "PWCK"` |
 | `BadFormat(u32)` | `format != 1` |
 | `BadKeyWrap(String)` | `key_wrap` 格式/长度非法、VK unwrap 失败（错 AK、header 任一字段被改、`key_wrap` nonce/ciphertext 被改） |
-| `BadPayload(String)` | `payload` 解密失败（payload nonce/ciphertext 被改）、负载 JSON 非法、schema 不支持、`vault.id`/`account_id` 与容器头不一致 |
+| `BadPayload(String)` | `payload` 解密失败（payload nonce/ciphertext 被改）、负载 JSON 非法、schema 不支持、`Vault::validate()` 越限、`vault.id`/`account_id` 与容器头不一致 |
 | `InvalidJson(String)` | 非规范 JSON（空白/字段顺序/尾随字节/截断）、未知字段（含嵌套）、重复字段 |
 | `InvalidLength(String)` | `account_id`/`vault_id` 非 32 位小写 hex、`prev` 非 64 位小写 hex、nonce 非 24 B 等 |
 
@@ -185,3 +187,15 @@ magic, format, account_id, vault_id, seq, prev, kdf, key_wrap, payload
 - 使用 `format::seal_deterministic`（`#[doc(hidden)]`，仅夹具/向量用；生产必须用 `seal`）。
 - 重新生成：`cargo test -p passwdcask-core --test fixtures_gen -- --ignored`；
   常规测试 `fixtures_are_deterministic` 校验已提交夹具与重新计算结果逐字节一致。
+
+## 4. 兼容性与测试映射（T2.5a 定稿）
+
+- **版本**：`format=1` 为容器格式版本；`Vault.schema=1` 为负载 schema 版本。字段顺序/含义或 AAD 计算变化必须提升 `format`；负载新增不兼容字段/枚举必须提升 `schema`。未知枚举/未知字段一律拒绝，不做静默降级。
+- **安全绑定**：`header_hash` 覆盖 7 个头部字段（含 `kdf`、`seq`、`prev`），同时作为 `key_wrap` 与 `payload` 两处 AEAD 的 AAD；任何头部字段篡改都会导致 VK 解包失败。
+- **封印失败语义**：`seal` 对不合法的 vault（越限）返回 `BadPayload("vault validation failed: …")`；`open` 对任何解析/认证/校验失败都返回 `Err`，不 panic（property 测试覆盖）。
+- **测试覆盖**：
+  - 单元/固定向量：`format/container.rs`（规范编码、字段顺序、`header_hash`/`payload_hash`/`rev` 固定向量、seal/open、AAD/篡改、确定性密封）。
+  - 集成矩阵：`tests/format_vectors.rs`（错误映射 + 每字段篡改/截断/尾随字节/逐字节翻转/错 AK/错 account/非规范 JSON/未知字段/错误消息脱敏）。
+  - 属性测试：`tests/format_props.rs`（任意字节/类 JSON/截断/单字节与多字节变更/2 MiB 超大输入均不 panic，返回 Err）。
+  - 夹具与 golden：`tests/fixtures/*.cblob` + `tests/format_golden.rs`；生成器：`tests/fixtures_gen.rs`（`--ignored` 重新生成，普通测试校验逐字节确定性）。
+  - 上限校验：`src/vault.rs` 单元测试（字段数/条目数/字符串/单条序列化上限）与 `format_vectors` 的越限拒绝用例。

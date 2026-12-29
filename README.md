@@ -5,7 +5,7 @@
 
 ## 状态
 
-MVP-0 进行中（E0/E1 完成）。微任务与验收见 [`docs/TASKS.md`](docs/TASKS.md)，产品规划见 [`docs/PLAN.md`](docs/PLAN.md)，开发协作规则（AFP 监控/交接/提交）见 [`docs/AGENT_RULES.md`](docs/AGENT_RULES.md)，每轮交接见 [`docs/HANDOVER.md`](docs/HANDOVER.md)。
+MVP-0 进行中（E0/E1/E2 完成）。微任务与验收见 [`docs/TASKS.md`](docs/TASKS.md)，产品规划见 [`docs/PLAN.md`](docs/PLAN.md)，开发协作规则（AFP 监控/交接/提交）见 [`docs/AGENT_RULES.md`](docs/AGENT_RULES.md)，每轮交接见 [`docs/HANDOVER.md`](docs/HANDOVER.md)。
 
 ```bash
 bash scripts/afp.sh            # 查 Agent Plan Personal Small AFP（5h+weekly）；exit 0 ok / 2 soft / 3 hard / 1 查询失败
