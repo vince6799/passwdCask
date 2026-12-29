@@ -14,7 +14,7 @@
 | E2 Vault 容器格式 v1 | ✅ 2026-12-29 | 11/11 完成；`docs/FORMAT.md` 定稿 |
 | E3 TOTP | ✅ 2026-12-29 | 7/7 完成 |
 | E4 密码生成器 | ✅ 2026-12-30 | 8/8 完成（T4.2c 与 T4.3a 合并于 `a2ade0b`） |
-| E5 本地存储与会话 | 🟨 进行中（7/13） | T5.3b 完成；T5.3c 下一项 |
+| E5 本地存储与会话 | 🟨 进行中（8/13） | T5.3c 完成；T5.4a 下一项 |
 | E6–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -105,7 +105,7 @@
 | T5.2c | [x] | 迁移幂等 + 重开库 + 事务回滚测试 | `tests/store_db.rs` | 绿 | 0.5h |
 | T5.3a | [x] | `Session` 解锁：blob 字节→`format::open`→`Session{Ak,Vault,...}`（含 account_id/vault_id 校验） | `core/src/session.rs` | `cargo test -p passwdcask-core session` | 1h |
 | T5.3b | [x] | `lock()`/`Drop` 清零 + 失败计数与退避（attempts 表：5 次失败后 30s 起指数延迟，重启仍生效） | `session.rs` | 单测 | 1.25h |
-| T5.3c | [ ] | 错密码/错 Secret Key 均失败且无差异信息；退避时间判定测试（注入时钟） | `tests/session_unlock.rs` | 绿 | 0.75h |
+| T5.3c | [x] | 错密码/错 Secret Key 均失败且无差异信息；退避时间判定测试（注入时钟） | `tests/session_unlock.rs` | 绿 | 0.75h |
 | T5.4a | [ ] | `VaultStore`：`save_new_version(container)`（seq+1、事务写 blob + sync_state 更新） | `store/vault_store.rs` | 写入读回可解 | 1h |
 | T5.4b | [ ] | `latest_blob` / `history`（最近 10）/ `delete_local_blob`（保留远端） | `store/vault_store.rs` | 单测 | 0.75h |
 | T5.5a | [ ] | `DeviceConfig`（TOML，`~/.config/passwdcask/config.toml`，0600）：仅非密字段 account_id/vault_id/remotes[]（MVP 每个 vault 仅允许 0..1 个 remote；列表结构预留后续主+备）；**不含主密码/Secret Key/任何密钥/token**（Secret Key 存 CredStore/keyring 或解锁时输入，见 PLAN §7.4） | `core/src/config.rs` | 序列化/权限测试 | 1.25h |
