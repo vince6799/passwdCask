@@ -12,7 +12,7 @@
 | E0 仓库与工程基线 | ✅ 2026-12-24 | commit `73f3f37`（改名 `9f2cb25`） |
 | E1 密码学密钥体系 | ✅ 2026-12-24 | commit `a17fe05`；`docs/CRYPTO.md` |
 | E2 Vault 容器格式 v1 | 🟨 进行中（9/11） | T2.4a 完成；T2.4b 下一项 |
-| E3 TOTP | 🟨 进行中（2/7） | T3.1b 完成；T3.2a 下一项 |
+| E3 TOTP | 🟨 进行中（3/7） | T3.2a 完成；T3.2b 下一项 |
 | E4–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -71,7 +71,7 @@
 |---|---|---|---|---|---|
 | T3.1a | [x] | `parse_otpauth_uri`（otpauth://totp/...：secret/issuer/account/digits/period/algorithm）+ Base32 解码（无 padding/大小写/空格容错） | `core/src/totp.rs` | `cargo test -p passwdcask-core totp` | 1h |
 | T3.1b | [x] | 手动参数 `TotpConfig::new(secret, digits, period, algo)` + `validate` + 非法输入错误 | `totp.rs` | 同上 | 0.5h |
-| T3.2a | [ ] | HOTP/TOTP 计算（HMAC-SHA1/256/512，6/8 位，30/60s，now 可注入） | `totp.rs::totp_code(now_secs)` | 同上 | 1h |
+| T3.2a | [x] | HOTP/TOTP 计算（HMAC-SHA1/256/512，6/8 位，30/60s，now 可注入） | `totp.rs::totp_code(now_secs)` | 同上 | 1h |
 | T3.2b | [ ] | RFC 6238 附录 B 向量测试（SHA1/256/512 各 T=59 等）+ 截断 10^digits | `tests/totp_vectors.rs` | 向量全绿 | 1h |
 | T3.3a | [ ] | 字段值规范：存储值可为 `otpauth://` URI 或 `key=value&...`；解析→`TotpConfig`；`TotpView{code,remaining,period}` | `totp.rs::from_field_value` + tests | 同上 | 1h |
 | T3.3b | [ ] | 时间边界测试（period 边界前后、remaining 0..period）+ 错误输入用例 | `tests/totp_vectors.rs` | 绿 | 0.75h |

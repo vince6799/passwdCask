@@ -3,6 +3,9 @@
 //! T3.1a implements URI parsing (`parse_otpauth_uri`) and tolerant RFC 4648
 //! Base32 decoding. Code generation arrives in T3.2a.
 
+use hmac::{Hmac, Mac};
+use sha1::Sha1;
+use sha2::{Sha256, Sha512};
 use std::fmt;
 use thiserror::Error;
 
@@ -114,6 +117,24 @@ impl TotpConfig {
         validate_parts(&self.secret, self.digits, self.period)
     }
 
+    /// Time-step counter for `now_secs` (Unix seconds): `now_secs / period`.
+    pub fn counter_at(&self, now_secs: u64) -> u64 {
+        now_secs / self.period
+    }
+
+    /// Compute the TOTP code for `now_secs` (Unix seconds).
+    ///
+    /// The config was validated at construction (digits 6/8, period >= 1), so
+    /// this cannot fail. The returned code is zero-padded to `digits` length.
+    pub fn totp_code(&self, now_secs: u64) -> String {
+        hotp_raw(
+            &self.secret,
+            self.counter_at(now_secs),
+            self.digits,
+            self.algorithm,
+        )
+    }
+
     fn from_parts(
         secret: Vec<u8>,
         digits: u8,
@@ -168,7 +189,7 @@ pub enum TotpError {
     InvalidAlgorithm(String),
 }
 
-fn validate_parts(secret: &[u8], digits: u8, period: u64) -> Result<(), TotpError> {
+fn validate_secret(secret: &[u8]) -> Result<(), TotpError> {
     if secret.is_empty() {
         return Err(TotpError::InvalidSecret("secret is empty".into()));
     }
@@ -178,13 +199,83 @@ fn validate_parts(secret: &[u8], digits: u8, period: u64) -> Result<(), TotpErro
             secret.len()
         )));
     }
+    Ok(())
+}
+
+fn validate_digits(digits: u8) -> Result<(), TotpError> {
     if !SUPPORTED_DIGITS.contains(&digits) {
         return Err(TotpError::InvalidDigits(digits));
     }
+    Ok(())
+}
+
+fn validate_period(period: u64) -> Result<(), TotpError> {
     if !(MIN_PERIOD..=MAX_PERIOD).contains(&period) {
         return Err(TotpError::InvalidPeriod(period));
     }
     Ok(())
+}
+
+fn validate_parts(secret: &[u8], digits: u8, period: u64) -> Result<(), TotpError> {
+    validate_secret(secret)?;
+    validate_digits(digits)?;
+    validate_period(period)?;
+    Ok(())
+}
+
+/// Compute an HOTP code (RFC 4226) for `counter` using HMAC-SHA1/256/512.
+///
+/// Returns the zero-padded decimal code (`digits` must be 6 or 8). The secret
+/// must be non-empty and at most [`MAX_SECRET_BYTES`].
+pub fn hotp_code(
+    secret: &[u8],
+    counter: u64,
+    digits: u8,
+    algorithm: TotpAlgorithm,
+) -> Result<String, TotpError> {
+    validate_secret(secret)?;
+    validate_digits(digits)?;
+    Ok(hotp_raw(secret, counter, digits, algorithm))
+}
+
+fn hotp_raw(secret: &[u8], counter: u64, digits: u8, algorithm: TotpAlgorithm) -> String {
+    let counter_bytes = counter.to_be_bytes();
+    let mac: Vec<u8> = match algorithm {
+        TotpAlgorithm::Sha1 => {
+            let mut h =
+                Hmac::<Sha1>::new_from_slice(secret).expect("HMAC accepts keys of any length");
+            h.update(&counter_bytes);
+            h.finalize().into_bytes().to_vec()
+        }
+        TotpAlgorithm::Sha256 => {
+            let mut h =
+                Hmac::<Sha256>::new_from_slice(secret).expect("HMAC accepts keys of any length");
+            h.update(&counter_bytes);
+            h.finalize().into_bytes().to_vec()
+        }
+        TotpAlgorithm::Sha512 => {
+            let mut h =
+                Hmac::<Sha512>::new_from_slice(secret).expect("HMAC accepts keys of any length");
+            h.update(&counter_bytes);
+            h.finalize().into_bytes().to_vec()
+        }
+    };
+    dynamic_truncate(&mac, digits)
+}
+
+fn dynamic_truncate(mac: &[u8], digits: u8) -> String {
+    debug_assert!(mac.len() >= 20, "HMAC output is at least 20 bytes");
+    debug_assert!(digits == 6 || digits == 8, "digits validated by caller");
+    let offset = usize::from(mac[mac.len() - 1] & 0x0f);
+    let binary = u32::from_be_bytes([
+        mac[offset],
+        mac[offset + 1],
+        mac[offset + 2],
+        mac[offset + 3],
+    ]) & 0x7fff_ffff;
+    let modulus = 10u32.pow(u32::from(digits));
+    let code = binary % modulus;
+    format!("{:0width$}", code, width = usize::from(digits))
 }
 
 /// Decode an RFC 4648 Base32 string into raw bytes.
@@ -853,5 +944,108 @@ mod tests {
         assert!(dbg.contains("REDACTED"), "{dbg}");
         assert!(!dbg.contains("deadbeef"), "{dbg}");
         assert!(!dbg.contains("222, 173, 190"), "{dbg}");
+    }
+
+    #[test]
+    fn hotp_matches_rfc4226_vectors() {
+        let secret = b"12345678901234567890";
+        let expected = [
+            "755224", "287082", "359152", "969429", "338314", "254676", "287922", "162583",
+            "399871", "520489",
+        ];
+        for (counter, want) in expected.iter().enumerate() {
+            let got = hotp_code(secret, counter as u64, 6, TotpAlgorithm::Sha1).unwrap();
+            assert_eq!(&got, want, "counter {counter}");
+            assert_eq!(got.len(), 6);
+        }
+    }
+
+    #[test]
+    fn totp_matches_rfc6238_vectors_for_all_algorithms() {
+        let s1 = b"12345678901234567890";
+        let s256 = b"12345678901234567890123456789012";
+        let s512 = b"1234567890123456789012345678901234567890123456789012345678901234";
+
+        let cfg1 = TotpConfig::new(s1.to_vec(), 8, 30, TotpAlgorithm::Sha1).unwrap();
+        let cfg256 = TotpConfig::new(s256.to_vec(), 8, 30, TotpAlgorithm::Sha256).unwrap();
+        let cfg512 = TotpConfig::new(s512.to_vec(), 8, 30, TotpAlgorithm::Sha512).unwrap();
+
+        let vectors: [(u64, &str, &str, &str); 6] = [
+            (59, "94287082", "46119246", "90693936"),
+            (1_111_111_109, "07081804", "68084774", "25091201"),
+            (1_111_111_111, "14050471", "67062674", "99943326"),
+            (1_234_567_890, "89005924", "91819424", "93441116"),
+            (2_000_000_000, "69279037", "90698825", "38618901"),
+            (20_000_000_000, "65353130", "77737706", "47863826"),
+        ];
+        for (t, want1, want256, want512) in vectors {
+            let got1 = cfg1.totp_code(t);
+            let got256 = cfg256.totp_code(t);
+            let got512 = cfg512.totp_code(t);
+            assert_eq!(got1.len(), 8, "code must be zero-padded");
+            assert_eq!(got256.len(), 8, "code must be zero-padded");
+            assert_eq!(got512.len(), 8, "code must be zero-padded");
+            assert_eq!(got1, want1, "SHA1 t={t}");
+            assert_eq!(got256, want256, "SHA256 t={t}");
+            assert_eq!(got512, want512, "SHA512 t={t}");
+        }
+    }
+
+    #[test]
+    fn totp_period_boundaries_and_injected_time() {
+        let secret = b"12345678901234567890".to_vec();
+        let cfg30 = TotpConfig::new(secret.clone(), 6, 30, TotpAlgorithm::Sha1).unwrap();
+        assert_eq!(cfg30.counter_at(0), 0);
+        assert_eq!(cfg30.counter_at(29), 0);
+        assert_eq!(cfg30.counter_at(30), 1);
+        assert_eq!(cfg30.totp_code(0), "755224");
+        assert_eq!(cfg30.totp_code(29), "755224");
+        assert_eq!(cfg30.totp_code(30), "287082");
+        assert_eq!(cfg30.totp_code(59), "287082");
+        assert_eq!(cfg30.totp_code(60), "359152");
+
+        let cfg60 = TotpConfig::new(secret.clone(), 6, 60, TotpAlgorithm::Sha1).unwrap();
+        assert_eq!(cfg60.counter_at(59), 0);
+        assert_eq!(cfg60.counter_at(60), 1);
+        assert_eq!(cfg60.totp_code(0), cfg60.totp_code(59));
+        assert_eq!(cfg60.totp_code(60), cfg30.totp_code(30));
+        assert_ne!(cfg60.totp_code(0), cfg60.totp_code(60));
+
+        // Large timestamp is handled without overflow.
+        let big = cfg30.totp_code(u64::MAX / 2);
+        assert_eq!(big.len(), 6);
+        assert_eq!(cfg30.totp_code(u64::MAX / 2), cfg30.totp_code(u64::MAX / 2));
+    }
+
+    #[test]
+    fn hotp_rejects_invalid_digits_and_secret() {
+        for digits in [0u8, 1, 5, 7, 9, 10] {
+            assert_eq!(
+                hotp_code(b"secret", 0, digits, TotpAlgorithm::Sha1),
+                Err(TotpError::InvalidDigits(digits))
+            );
+        }
+        assert!(matches!(
+            hotp_code(&[], 0, 6, TotpAlgorithm::Sha1),
+            Err(TotpError::InvalidSecret(_))
+        ));
+        assert!(matches!(
+            hotp_code(&[0u8; MAX_SECRET_BYTES + 1], 0, 6, TotpAlgorithm::Sha1),
+            Err(TotpError::InvalidSecret(_))
+        ));
+        // 8 digits works.
+        let code = hotp_code(b"12345678901234567890", 0, 8, TotpAlgorithm::Sha1).unwrap();
+        assert_eq!(code.len(), 8);
+        assert_eq!(code, "84755224");
+    }
+
+    #[test]
+    fn totp_via_parsed_uri_matches_rfc_vector() {
+        // Base32 of the RFC 6238 SHA1 test secret "12345678901234567890".
+        let parsed = parse_otpauth_uri(
+            "otpauth://totp/alice?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&digits=8&period=30&algorithm=SHA1",
+        )
+        .unwrap();
+        assert_eq!(parsed.config.totp_code(59), "94287082");
     }
 }

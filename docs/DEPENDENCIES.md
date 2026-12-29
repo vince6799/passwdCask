@@ -25,12 +25,19 @@
 | `unicode-normalization` | 0.1 | 主密码 NFC 归一 | MIT OR Apache-2.0 |
 | `proptest`（dev） | 1 | 属性测试 | MIT OR Apache-2.0 |
 
+## 已引入（E3）
+
+| crate | 版本 | 用途 | 许可证 |
+|---|---|---|---|
+| `hmac` | 0.12 | HOTP/TOTP HMAC（配 sha1/sha2） | MIT OR Apache-2.0 |
+| `sha1` | 0.10 | HOTP/TOTP HMAC-SHA1 | MIT OR Apache-2.0 |
+
 ## 规划中（后续 task 引入时更新）
 
 `argon2`（Argon2id）、`hkdf`、`chacha20poly1305`（XChaCha20-Poly1305）、`getrandom`、`rand`、
 `rusqlite`（bundled，SQLite 公有领域）、`dirs`、`keyring`、`tokio` / `async-trait`、`reqwest`、
 `fs2`、`wiremock`（dev）、`proptest`（dev）、`rpassword`、`arboard`、`uuid`、`time`、
-`unicode-normalization`（NFC 归一主密码）、`base32`、`hmac`/`sha1`/`sha2`、
+`unicode-normalization`（NFC 归一主密码）、`base32`、
 `tauri` 2、`react`、`vite`、`zustand`。
 
 ## 词表
