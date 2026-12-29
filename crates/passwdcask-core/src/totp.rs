@@ -95,6 +95,25 @@ impl TotpConfig {
         self.algorithm
     }
 
+    /// Build a config from explicit parameters and validate them immediately.
+    ///
+    /// Validation rules (see [`Self::validate`]): secret must be non-empty and
+    /// at most [`MAX_SECRET_BYTES`]; digits must be 6 or 8; period must be in
+    /// [`MIN_PERIOD`]..=[`MAX_PERIOD`].
+    pub fn new(
+        secret: Vec<u8>,
+        digits: u8,
+        period: u64,
+        algorithm: TotpAlgorithm,
+    ) -> Result<Self, TotpError> {
+        Self::from_parts(secret, digits, period, algorithm)
+    }
+
+    /// Validate secret length, digit count and period bounds.
+    pub fn validate(&self) -> Result<(), TotpError> {
+        validate_parts(&self.secret, self.digits, self.period)
+    }
+
     fn from_parts(
         secret: Vec<u8>,
         digits: u8,
@@ -740,5 +759,99 @@ mod tests {
         assert!(uri_dbg.contains("REDACTED"), "{uri_dbg}");
         assert!(!uri_dbg.contains("48656c6c6f21deadbeef"), "{uri_dbg}");
         assert!(!uri_dbg.contains("deadbeef"), "{uri_dbg}");
+    }
+
+    #[test]
+    fn config_new_valid_and_getters() {
+        let config = TotpConfig::new(vec![1, 2, 3, 4], 6, 30, TotpAlgorithm::Sha1).unwrap();
+        assert_eq!(config.secret(), &[1, 2, 3, 4]);
+        assert_eq!(config.digits(), 6);
+        assert_eq!(config.period(), 30);
+        assert_eq!(config.algorithm(), TotpAlgorithm::Sha1);
+        assert_eq!(config.validate(), Ok(()));
+
+        let config = TotpConfig::new(vec![7; 128], 8, 3600, TotpAlgorithm::Sha512).unwrap();
+        assert_eq!(config.secret().len(), MAX_SECRET_BYTES);
+        assert_eq!(config.digits(), 8);
+        assert_eq!(config.period(), 3600);
+        assert_eq!(config.algorithm(), TotpAlgorithm::Sha512);
+        assert_eq!(config.validate(), Ok(()));
+
+        // Period lower bound.
+        assert!(TotpConfig::new(vec![1], 6, MIN_PERIOD, TotpAlgorithm::Sha256).is_ok());
+    }
+
+    #[test]
+    fn config_new_rejects_invalid_inputs() {
+        assert_eq!(
+            TotpConfig::new(vec![], 6, 30, TotpAlgorithm::Sha1),
+            Err(TotpError::InvalidSecret("secret is empty".into()))
+        );
+        let err =
+            TotpConfig::new(vec![0; MAX_SECRET_BYTES + 1], 6, 30, TotpAlgorithm::Sha1).unwrap_err();
+        assert!(matches!(err, TotpError::InvalidSecret(_)), "{err:?}");
+        assert!(err.to_string().contains("129"), "{err}");
+
+        for digits in [0u8, 1, 5, 7, 9, 10, 255] {
+            assert_eq!(
+                TotpConfig::new(vec![1], digits, 30, TotpAlgorithm::Sha1),
+                Err(TotpError::InvalidDigits(digits))
+            );
+        }
+        for period in [0u64, MAX_PERIOD + 1, u64::MAX] {
+            assert_eq!(
+                TotpConfig::new(vec![1], 6, period, TotpAlgorithm::Sha1),
+                Err(TotpError::InvalidPeriod(period))
+            );
+        }
+    }
+
+    #[test]
+    fn config_validate_checks_existing_values() {
+        // Bypasses the constructor to simulate a config built by future code.
+        let bad_digits = TotpConfig {
+            secret: vec![1],
+            digits: 7,
+            period: 30,
+            algorithm: TotpAlgorithm::Sha1,
+        };
+        assert_eq!(bad_digits.validate(), Err(TotpError::InvalidDigits(7)));
+
+        let bad_period = TotpConfig {
+            secret: vec![1],
+            digits: 6,
+            period: 0,
+            algorithm: TotpAlgorithm::Sha1,
+        };
+        assert_eq!(bad_period.validate(), Err(TotpError::InvalidPeriod(0)));
+
+        let empty = TotpConfig {
+            secret: vec![],
+            digits: 6,
+            period: 30,
+            algorithm: TotpAlgorithm::Sha1,
+        };
+        assert!(matches!(empty.validate(), Err(TotpError::InvalidSecret(_))));
+
+        let too_long = TotpConfig {
+            secret: vec![0; MAX_SECRET_BYTES + 1],
+            digits: 6,
+            period: 30,
+            algorithm: TotpAlgorithm::Sha1,
+        };
+        assert!(matches!(
+            too_long.validate(),
+            Err(TotpError::InvalidSecret(_))
+        ));
+    }
+
+    #[test]
+    fn config_new_debug_redacts_secret() {
+        let config =
+            TotpConfig::new(vec![0xde, 0xad, 0xbe, 0xef], 6, 30, TotpAlgorithm::Sha1).unwrap();
+        let dbg = format!("{config:?}");
+        assert!(dbg.contains("REDACTED"), "{dbg}");
+        assert!(!dbg.contains("deadbeef"), "{dbg}");
+        assert!(!dbg.contains("222, 173, 190"), "{dbg}");
     }
 }
