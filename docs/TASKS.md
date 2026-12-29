@@ -11,7 +11,7 @@
 |---|---|---|
 | E0 仓库与工程基线 | ✅ 2026-12-24 | commit `73f3f37`（改名 `9f2cb25`） |
 | E1 密码学密钥体系 | ✅ 2026-12-24 | commit `a17fe05`；`docs/CRYPTO.md` |
-| E2 Vault 容器格式 v1 | 🟨 进行中（7/11） | T2.3a 完成；T2.3b 下一项 |
+| E2 Vault 容器格式 v1 | 🟨 进行中（8/11） | T2.3b 完成；T2.4a 下一项 |
 | E3–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -59,7 +59,7 @@
 | T2.2b | [x] | `open(ak, bytes) -> OpenedContainer{Vault, seq, prev, payload_hash, rev}`：严格解析→验 header→unwrap VK→解 payload→校验 vault_id/account| `format/container.rs::open` + 测试 | 同上 | 1h |
 | T2.2c | [x] | 错误映射（`FormatError`: BadMagic/BadFormat/BadKeyWrap/BadPayload/InvalidJson/InvalidLength）+ 篡改矩阵（改每个字段/截断/尾随字节/错 AK/错 account） | `format/error.rs` + `tests/format_vectors.rs` | `cargo test -p passwdcask-core format` | 1h |
 | T2.3a | [x] | 限制常量与 `Vault::validate()`：字段数≤200、条目≤50k、字符串长度上限、单条序列化≤100KiB | `vault.rs` + 测试 | `cargo test -p passwdcask-core vault` | 0.5h |
-| T2.3b | [ ] | proptest：任意/截断/超大字节喂 `open` 不 panic（返回 Err） | `tests/format_props.rs` | `cargo test -p passwdcask-core format` | 0.75h |
+| T2.3b | [x] | proptest：任意/截断/超大字节喂 `open` 不 panic（返回 Err） | `tests/format_props.rs` | `cargo test -p passwdcask-core format` | 0.75h |
 | T2.4a | [ ] | 确定性夹具构造（`seal_deterministic`，`#[doc(hidden)]`）+ 生成 3 个 `.cblob` 夹具（single/multi/tombstone）并提交 | `core/tests/fixtures/*.cblob`、`tests/fixtures_gen.rs`（`--ignored` 或环境变量触发） | 夹具存在且 `git status` 干净 | 0.75h |
 | T2.4b | [ ] | golden 测试：open 夹具并对 account/vault/条目字段断言 | `tests/format_golden.rs` | `cargo test -p passwdcask-core format_golden` | 0.5h |
 | T2.5a | [ ] | `docs/FORMAT.md` 定稿：容器字段、AAD、hash、seq/prev、限制、错误码、Vault/Item/Field/TOTP 字段、夹具说明 | `docs/FORMAT.md` | 与实现逐条一致 | 1h |
