@@ -11,7 +11,7 @@
 |---|---|---|
 | E0 仓库与工程基线 | ✅ 2026-12-24 | commit `73f3f37`（改名 `9f2cb25`） |
 | E1 密码学密钥体系 | ✅ 2026-12-24 | commit `a17fe05`；`docs/CRYPTO.md` |
-| E2 Vault 容器格式 v1 | ⬜ 下一项 | T2.1a 起 |
+| E2 Vault 容器格式 v1 | 🟨 进行中（1/11） | T2.1a 完成；T2.1b 下一项 |
 | E3–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -52,7 +52,7 @@
 
 | ID | 状态 | 微任务 | 交付物 / 改动 | 验收 | 估算 |
 |---|---|---|---|---|---|
-| T2.1a | [ ] | Vault 负载模型 `Category`/`FieldKind`/`Field`/`Item`/`Vault` + serde 默认值 + 未知枚举拒绝 | `core/src/vault.rs` 及其单元测试 | `cargo test -p passwdcask-core vault` | 1h |
+| T2.1a | [x] | Vault 负载模型 `Category`/`FieldKind`/`Field`/`Item`/`Vault` + serde 默认值 + 未知枚举拒绝 | `core/src/vault.rs` 及其单元测试 | `cargo test -p passwdcask-core vault` | 1h |
 | T2.1b | [ ] | 容器结构体 `ContainerHeader`/`KeyWrap`/`PayloadBlob`/`VaultContainer` + 规范 JSON 编码/严格解析（deny unknown / 无尾随字节） | `core/src/format/mod.rs`、`format/container.rs`（新目录替换 format.rs 占位） | `cargo test -p passwdcask-core format` | 1h |
 | T2.1c | [ ] | `header_hash`、`payload_hash`、`rev` 计算；`prev` 字段语义（上一版 payload ciphertext sha256，首版 None） | 同上 + 固定输入 hash 测试 | 同上 | 0.5h |
 | T2.2a | [ ] | `seal(ak, vault, seq, prev) -> VaultContainer`：随机 VK → AK wrap（AAD=header_hash）→ payload seal → 组装 | `format/container.rs::seal` + 测试 | `cargo test -p passwdcask-core container` | 1h |
