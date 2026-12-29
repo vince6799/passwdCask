@@ -1,5 +1,7 @@
 //! Shared fixed inputs for format fixtures (all fake data, never real secrets).
 
+#![allow(dead_code)] // each test binary uses a different subset of these helpers
+
 use passwdcask_core::crypto::{KdfParams, SymKey, DEFAULT_P, DEFAULT_T, SALT_LEN};
 
 /// Fixture account id (32 lowercase hex).
