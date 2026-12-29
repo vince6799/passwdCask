@@ -42,5 +42,5 @@
 
 ## 词表
 
-- EFF Large Wordlist（CC-BY 3.0，注明来源，见 E4 / T4.2）。
-- 中文词表来源待确认。
+- **EFF Large Wordlist**（7,776 words，**CC BY 3.0 US**，Electronic Frontier Foundation；来源 <https://www.eff.org/dice> / <https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt>；嵌入为 `crates/passwdcask-core/src/wordlists/eff_large_wordlist.txt`，原样未修改，SHA-256 `addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e`；署名与许可全文说明见 `src/wordlists/EFF-LICENSE.md`；引入 T4.2a）。
+- **中文词表**：来源/许可待确认，当前未打包；仅预留接口 `wordlists::WordlistKind::Chinese` / `wordlists::zh::zh_words() -> None`（T4.2a）。
