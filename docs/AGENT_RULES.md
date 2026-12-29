@@ -94,7 +94,7 @@
 
 ## 5. 当前固定默认（来自 TASKS §默认决策，用户已默认接受）
 
-Secret Key 160-bit / 容器规范 JSON（magic `PWCK`）整包 AEAD / MVP 无设备签名与 OPAQUE / 凭据进 keyring + env 回退需显式 flag / 许可证 MIT OR Apache-2.0 / iOS 无账号先交可编译工程 / GUI 文案 zh-CN + en / S3 不进 MVP。
+Secret Key 160-bit / 容器规范 JSON（magic `PWCK`）整包 AEAD / MVP 无设备签名与 OPAQUE / 凭据进 keyring + env 回退需显式 flag / 许可证 MIT OR Apache-2.0 / iOS 无账号先交可编译工程 / GUI 文案 zh-CN + en / S3 不进 MVP / 远程由用户自配：MVP-0 LocalFolder + WebDAV + 用户自配 GitHub（预留 GitLab/Gitea 通用配置），消费级网盘用同步文件夹+LocalFolder，每 vault 仅 1 个 remote（后续主+备）。
 
 ## 6. 仓库与推送
 

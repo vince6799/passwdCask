@@ -213,13 +213,20 @@ trait RemoteStore {                    // 同步层唯一依赖
 
 > 原则：远程目标由用户自行配置；产品不内置任何账号、仓库或路径默认值。`caskdb` 仅作为开发期手动联调示例（见下），不是产品默认存储。
 
+**已确认决策（2026-12-29）**：
+
+1. **用户自配 GitHub 定案**：MVP-0 唯一 Git 后端为 GitHub 私有仓库（用户填 owner/repo/branch/path 与 PAT），无内置默认仓库/账号。
+2. **预留 GitLab/Gitea 通用配置**：Git 远端配置结构预留 `provider`（GitHub / GitLab / Gitea）与 `api_base`（可选）+ owner/repo/branch/path 等通用字段；MVP-0 只实现 GitHub 适配器，其他 provider 在配置/构造阶段明确提示未实现（`Unsupported`），后续新增适配器不改配置与存储格式。
+3. **消费级网盘**：现阶段不接原生 API，官方方案为「同步文件夹 + LocalFolder」（用户用网盘的桌面/移动客户端同步本地文件夹）；Google Drive/OneDrive/Dropbox/iCloud 的原生 OAuth API 仅放长期路线。
+4. **远端数量**：每个 vault 当前只允许绑定 **1 个 remote**；配置结构保留 `remotes[]` 列表以便后续扩展「主 + 备（镜像恢复）」，MVP-0 不做自动双写/多主并发。
+
 | 方式 | 条件写与并发 | 认证与配置 | 优点 | 风险/限制 | 阶段建议 |
 |---|---|---|---|---|---|
 | **LocalFolder**：本机目录 / NAS 挂载 / iCloud·OneDrive·Dropbox 等「同步文件夹」 | 同目录 `.lock` 独占锁 + 锁内比对 `rev == base_rev`；tmp+fsync+rename 原子写 | 本地路径/目录权限；Unix 0700/0600 | 零服务依赖、离线优先、桌面三端通用；同步盘可复用现有客户端 | 跨设备同步文件夹没有原子 CAS，可能产生冲突副本；NFS/SMB 锁语义不一致；移动端需 app 私有目录 + 导入导出 | **MVP-0** |
 | **WebDAV**（Nextcloud / ownCloud / 其他自托管） | `ETag` + `If-Match` / `If-None-Match`（`MKCOL` 建目录） | URL + 用户名 + app password（进 keyring）；TLS | 可自托管、无厂商锁定、权限可收窄 | 各实现 ETag/条件写语义有差异，部分服务端不支持条件写需返回 `Unsupported`；自签证书与移动端配置体验一般 | **MVP-0** |
-| **Git 私有仓库**（GitHub Contents/Blob API；接口预留 GitLab/Gitea） | 小文件（≤1MB）PUT 带 `sha` 做 CAS；大文件走 Git Data API（blob→tree→commit→ref，以 base commit 作 parent 或二次校验防竞态） | 用户配置 owner/repo/branch/path；细粒度 PAT（仅 contents 读写）进 keyring；仓库必须私有 | 开发者熟悉、自带提交历史、可审计 | 1MB 分界与 API 复杂度、rate limit；Git 历史永久保留旧密文；仓库误设为公开的风险；移动端 token 体验一般 | **MVP-0（仅 GitHub 实现，用户自配）** |
+| **Git 私有仓库**（MVP 仅 GitHub Contents/Blob API 适配器；配置预留 GitLab/Gitea 的 `provider`/`api_base`） | 小文件（≤1MB）PUT 带 `sha` 做 CAS；大文件走 Git Data API（blob→tree→commit→ref，以 base commit 作 parent 或二次校验防竞态） | 用户配置 owner/repo/branch/path；细粒度 PAT（仅 contents 读写）进 keyring；仓库必须私有 | 开发者熟悉、自带提交历史、可审计 | 1MB 分界与 API 复杂度、rate limit；Git 历史永久保留旧密文；仓库误设为公开的风险；移动端 token 体验一般 | **MVP-0（仅 GitHub 实现，用户自配）** |
 | **S3 兼容对象存储**（AWS S3 / R2 / MinIO / B2 / OSS 等） | 新版 S3 逐步支持条件写（`If-None-Match` / `If-Match`），各兼容服务差异大；需能力探测，不支持时返回 `Unsupported`；可用对象版本/生命周期辅助历史与恢复 | endpoint + bucket + access key/secret 或临时凭证；权限收窄到单桶/单前缀 | 对象语义可靠、多端/自动化友好、版本与生命周期成熟 | 配置门槛与成本概念；条件写兼容性需逐后端验证；密钥管理要求高 | Phase 2+（MVP-0 按既有默认决策「S3 不进 MVP，仅留 trait 兼容」） |
-| **消费级网盘原生 API**（Google Drive / OneDrive / Dropbox / iCloud Drive） | 条件写/修订号语义各异，跨设备冲突处理复杂 | OAuth + refresh token，各平台 SDK/应用审核/商店配置差异大 | 普通用户最熟悉、触达广 | 集成与维护成本高、移动端授权与审核复杂；客户端可能扫描/压缩文件（仍必须整体加密） | 长期（原生 API）；**MVP 推荐用「同步文件夹 + LocalFolder」替代** |
+| **消费级网盘原生 API**（Google Drive / OneDrive / Dropbox / iCloud Drive） | 条件写/修订号语义各异，跨设备冲突处理复杂 | OAuth + refresh token，各平台 SDK/应用审核/商店配置差异大 | 普通用户最熟悉、触达广 | 集成与维护成本高、移动端授权与审核复杂；客户端可能扫描/压缩文件（仍必须整体加密） | 长期（原生 OAuth API 不进近期）；**现阶段用「同步文件夹 + LocalFolder」** |
 | **passwdCask 官方/自托管服务端** | 可自设计条件写、版本、审计与共享 | 未来账号体系（OPAQUE/设备审批等） | 体验最好，可支持共享/团队/审计 | 超出 MVP 的「无服务端」范围，需单独立项与运维投入 | Phase 3+（Backlog） |
 
 **结论：把任何远程都当不可信中转，只放密文。** 需要设好的三道闸：
@@ -235,7 +242,7 @@ trait RemoteStore {                    // 同步层唯一依赖
 - **凭据**：`DeviceConfig` 只存非密字段（类型/路径/owner/repo/branch/endpoint 等）；token/password 一律进 OS keyring（移动端 Keychain/Keystore），env 回退需显式 flag；绝不写配置文件或日志。
 - **元数据最小化**：只存密文；需在 `LIMITATIONS.md` 说明仍暴露的信息（文件大小、更新时间、Git 历史中的旧密文、vault_id 随机文件名等）。
 - **测试**：E7 用内存 mock / wiremock 做离线一致性测试；真实网络只做手动冒烟（脚本由用户通过环境变量/配置提供自己的仓库、WebDAV 或 S3，不内置 `caskdb`，不跑 CI）。
-- **配置与 UX**：`config remote add/list/rm` + GUI 表单 + 「测试连接」；支持多条 remote 配置（`remotes[]` 预留），但「主/镜像备份/选择同步」语义与多 vault 绑定关系待确认。
+- **配置与 UX**：`config remote add/list/rm` + GUI 表单 + 「测试连接」；**MVP-0 每个 vault 只允许 1 个 remote**（`remotes[]` 结构预留），后续扩展「主 + 备/镜像」；MVP-0 不做多 remote 自动同步。
 
 **项目开发仓库（仅开发期）**
 

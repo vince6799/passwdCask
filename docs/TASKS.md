@@ -106,7 +106,7 @@
 | T5.3c | [ ] | 错密码/错 Secret Key 均失败且无差异信息；退避时间判定测试（注入时钟） | `tests/session_unlock.rs` | 绿 | 0.75h |
 | T5.4a | [ ] | `VaultStore`：`save_new_version(container)`（seq+1、事务写 blob + sync_state 更新） | `store/vault_store.rs` | 写入读回可解 | 1h |
 | T5.4b | [ ] | `latest_blob` / `history`（最近 10）/ `delete_local_blob`（保留远端） | `store/vault_store.rs` | 单测 | 0.75h |
-| T5.5a | [ ] | `DeviceConfig`（TOML，`~/.config/passwdcask/config.toml`，0600）：account_id/vault_id/device_secret_key/remotes[]；不含主密码 | `core/src/config.rs` | 序列化/权限测试 | 1.25h |
+| T5.5a | [ ] | `DeviceConfig`（TOML，`~/.config/passwdcask/config.toml`，0600）：account_id/vault_id/device_secret_key/remotes[]（MVP 每个 vault 仅允许 0..1 个 remote；列表结构预留后续主+备）；不含主密码 | `core/src/config.rs` | 序列化/权限测试 | 1.25h |
 | T5.5b | [ ] | 断言配置结构无密码字段 + keyring 凭据接口（`CredStore` trait：keyring 实现 + 测试内存实现）+ env 回退 | `config.rs`、`store/creds.rs` | 单测 | 1h |
 | T5.6a | [ ] | `create_vault(password, name) -> InitResult{account_id, secret_key, blob, kit_data}`：生成 account_id/Secret Key/KdfParams、建首版容器（seq=1）、写本地库+config | `session/init.rs` | 初始化后可用 Secret Key 重开 | 1.5h |
 | T5.6b | [ ] | init 校验主密码强度 + 失败清理 + 重开测试 | `tests/session_init.rs` | 绿 | 0.75h |
@@ -117,8 +117,8 @@
 |---|---|---|---|---|---|
 | T6.1a | [ ] | `RemoteStore` trait（`head/get/put(base_rev)/list_history`）+ `RemoteHead` + `RemoteError{Conflict,NotFound,Auth,Network,RateLimited,Unsupported,Other}` | `core/src/remote/mod.rs`（remote 改目录） | `cargo test -p passwdcask-core remote` | 1h |
 | T6.1b | [ ] | `MemoryStore` mock 实现（可注入冲突/网络失败/历史） | `remote/memory.rs`（cfg(test) 或 pub） | mock 单测 | 0.75h |
-| T6.2a | [ ] | `RemoteConfig`（Local/GitHub/WebDAV 非密字段）+ keyring/env 凭据解析（`PASSWDCASK_GITHUB_TOKEN`、`PASSWDCASK_WEBDAV_PASSWORD`） | `remote/config.rs`、`store/creds.rs` | 单测 | 1.25h |
-| T6.2b | [ ] | 配置序列化不含 token/password 断言测试 + env 回退测试 | `tests/remote_config.rs` | 绿 | 0.5h |
+| T6.2a | [ ] | `RemoteConfig`（Local/WebDAV/Git 非密字段；Git 通用配置预留 `provider`=GitHub/GitLab/Gitea + `api_base` + owner/repo/branch/path，MVP 仅 GitHub 可用，其余 `Unsupported`）+ keyring/env 凭据解析（`PASSWDCASK_GITHUB_TOKEN`、`PASSWDCASK_WEBDAV_PASSWORD`） | `remote/config.rs`、`store/creds.rs` | 单测 | 1.25h |
+| T6.2b | [ ] | 配置序列化不含 token/password/不内置默认仓库（无 `vince6799/caskdb`）断言测试 + env 回退测试 + 非 GitHub provider 返回 `Unsupported` | `tests/remote_config.rs` | 绿 | 0.5h |
 | T6.3a | [ ] | `merge` 骨架：按 item id；`updated_at` 新者胜；±5min 内双改 → 冲突；tombstone(`deleted_at`) 优先；结果确定性排序 | `core/src/sync/merge.rs`（sync 改目录） | `cargo test -p passwdcask-core sync` | 1.5h |
 | T6.3b | [ ] | `MergeReport{added,updated,deleted,conflicts}` + 冲突条目字段双份保留（`conflict_of`/`conflict` 字段标记） | `sync/merge.rs` | 单测 | 1.25h |
 | T6.3c | [ ] | proptest：交换 local/remote 结果等价（除冲突标记顺序）、不丢条目 | `tests/sync_merge_props.rs` | 绿 | 1h |
@@ -141,12 +141,12 @@
 | T7.3b | [ ] | `put` 小文件（≤1MB）：PUT 带 `sha`=base_rev（新建用 `If-None-Match`/无 sha）+ 错误映射（401/403/404/409/422/429）+ 退避重试 3 次 | `remote/github.rs` | wiremock 测试 | 1.5h |
 | T7.3c | [ ] | `put` 大文件（>1MB）：Git Data API（blob→tree→commit→PATCH ref，ref 更新前二次校验 head，冲突→Conflict） | `remote/github.rs` | wiremock 测试 | 1.5h |
 | T7.3d | [ ] | wiremock 离线测试套件：首次写、条件写冲突、大文件路径、429 重试、401 Auth、404 NotFound | `tests/remote_github.rs` | 绿（无需真实网络） | 1.5h |
-| T7.3e | [ ] | `GitHubConfig` 用户配置化：owner/repo/branch/path 不设内置默认（不再有 vince6799/caskdb 的 `default_preset()`）；branch 默认 `main`、path 模板 `vaults/<vault_id>.cblob`；缺 owner/repo 报错 + 单测 | `remote/github.rs` | 单测 | 0.25h |
+| T7.3e | [ ] | `GitHubConfig` 用户配置化（映射自通用 Git `RemoteConfig`，`provider` 固定 GitHub）：owner/repo/branch/path 不设内置默认（不再有 vince6799/caskdb 的 `default_preset()`）；branch 默认 `main`、path 模板 `vaults/<vault_id>.cblob`；缺 owner/repo 报错 + 单测 | `remote/github.rs` | 单测 | 0.25h |
 | T7.4a | [ ] | `WebDavStore`：PROPFIND/HEAD/GET、ETag 作 rev、错误映射 | `remote/webdav.rs` | wiremock 测试 | 1.25h |
 | T7.4b | [ ] | `put` 带 `If-Match:<etag>`（新建 `If-None-Match:*`）、MKCOL 建目录、Basic Auth、重定向与 404/412 处理 | `remote/webdav.rs` | wiremock 测试 | 1.5h |
 | T7.4c | [ ] | wiremock 测试套件：条件写/ETag 变化/404/412/MKCOL | `tests/remote_webdav.rs` | 绿 | 1h |
 | T7.5a | [ ] | 真实 GitHub 手动联调（可选；用户通过环境变量/配置提供自己的私有仓库 owner/repo，不内置 `caskdb`；脚本 `scripts/gh_smoke_check.sh` 或文档步骤，不跑 CI） | `docs/REMOTES.md` 操作步骤 | 用户确认后手测 | 0.75h |
-| T7.6a | [ ] | `docs/REMOTES.md` 编写：三种后端的配置、token 权限（细粒度 contents 读写）、已知限制（git 历史） | docs | 完整可操作 | 0.5h |
+| T7.6a | [ ] | `docs/REMOTES.md` 编写：三种后端（LocalFolder/WebDAV/用户自配 GitHub）配置、token 权限（细粒度 contents 读写）、同步文件夹+LocalFolder 推荐、MVP 单 remote 限制、已知限制（git 历史/元数据） | docs | 完整可操作 | 0.5h |
 
 ## E8 CLI `passwdcask`（16 个微任务，≈20h）
 
@@ -162,7 +162,7 @@
 | T8.3c | [ ] | CRUD 集成测试（临时 HOME） | `cli/tests/crud.rs` | 绿 | 0.75h |
 | T8.4a | [ ] | `gen` 命令（`--preset/--len/--passphrase/--pin/--json`；`--copy` 可选） | `cli/src/cmd/gen.rs` | 单测 | 0.75h |
 | T8.4b | [ ] | `totp <item>` 命令（`--once`、周期刷新或剩余秒） | `cli/src/cmd/totp.rs` | 单测 | 0.75h |
-| T8.5a | [ ] | `config remote add/list/rm`（local/github/webdav，token 走 creds/env） | `cli/src/cmd/remote.rs` | e2e | 1h |
+| T8.5a | [ ] | `config remote add/list/rm`（local/github/webdav，token 走 creds/env；MVP 每 vault 仅允许 1 个 remote，add 第 2 个明确报错；Git 非 GitHub provider 提示未实现） | `cli/src/cmd/remote.rs` | e2e | 1h |
 | T8.5b | [ ] | `sync [--remote] [--dry-run]`：输出 merge report（文本表 + `--json`）；冲突非 0 退出码 | `cli/src/cmd/sync.rs` | e2e | 1h |
 | T8.5c | [ ] | 双 home 目录 + 本地远端 e2e：init→add→sync→第二 home 拉取解密→双向合并 | `cli/tests/sync_e2e.rs` | 绿 | 1.25h |
 | T8.6a | [ ] | `export --encrypted <file>` 与 `export --csv`（强提示 + `--i-understand-plaintext-risk` + 确认） | `cli/src/cmd/export.rs` | 单测 | 0.75h |
@@ -201,7 +201,7 @@
 | T10.6c | [ ] | 新建/编辑/软删 + 未保存改动提示 | 同上 | 走通 | 1.25h |
 | T10.7a | [ ] | 生成器弹窗（密码/口令短语/PIN tab + 选项联动） | `src/components/GeneratorDialog.tsx` | 走通 | 1h |
 | T10.7b | [ ] | 强度条 + 一键复制/填入表单 | 同上 | 走通 | 0.5h |
-| T10.8a | [ ] | 设置：远端表单（Local 目录选择 / GitHub owner+repo+path+branch+token / WebDAV url+user+pass）+ 测试连接 | `src/routes/Settings.tsx` | 走通 | 1.25h |
+| T10.8a | [ ] | 设置：远端表单（MVP 单 remote；Local 目录选择 / GitHub owner+repo+path+branch+token / WebDAV url+user+pass；预留 `provider`/`api_base` 字段后续接 GitLab/Gitea）+ 测试连接 | `src/routes/Settings.tsx` | 走通 | 1.25h |
 | T10.8b | [ ] | 同步按钮 + 合并报告弹窗（新增/更新/删除/冲突可视化） | 同上 | 走通 | 1h |
 | T10.8c | [ ] | 启动同步开关 + 自动锁时长（5/15/30/60/never） | 同上 | 走通 | 0.5h |
 | T10.9a | [ ] | 设计 token（自有配色/间距/圆角/字体栈）+ 浅/深主题切换 | `src/styles/*` | 双主题截图 | 1h |
