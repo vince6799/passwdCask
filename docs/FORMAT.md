@@ -142,3 +142,16 @@ magic, format, account_id, vault_id, seq, prev, kdf, key_wrap, payload
 4. `open_sealed(VK, payload, aad=header_hash)` 解出负载明文（失败 `BadPayload`），明文缓冲用后清零。
 5. 严格解析 `Vault`（未知字段拒绝）；校验 `schema == 1`、`vault.id == vault_id`、`vault.account_id == account_id`（失败 `BadPayload`）。
 6. 返回 `OpenedContainer`：`seq`、`prev` 来自 header，`payload_hash = sha256(payload.ciphertext)`（hex），`rev = sha256(整文件字节)`（hex）。
+
+### 2.6 错误映射（T2.2c）
+
+| `FormatError` | 触发条件 |
+|---|---|
+| `BadMagic` | `magic != "PWCK"` |
+| `BadFormat(u32)` | `format != 1` |
+| `BadKeyWrap(String)` | `key_wrap` 格式/长度非法、VK unwrap 失败（错 AK、header 任一字段被改、`key_wrap` nonce/ciphertext 被改） |
+| `BadPayload(String)` | `payload` 解密失败（payload nonce/ciphertext 被改）、负载 JSON 非法、schema 不支持、`vault.id`/`account_id` 与容器头不一致 |
+| `InvalidJson(String)` | 非规范 JSON（空白/字段顺序/尾随字节/截断）、未知字段（含嵌套）、重复字段 |
+| `InvalidLength(String)` | `account_id`/`vault_id` 非 32 位小写 hex、`prev` 非 64 位小写 hex、nonce 非 24 B 等 |
+
+篡改矩阵测试见 `crates/passwdcask-core/tests/format_vectors.rs`（每个字段篡改/截断/尾随字节/单字节翻转/错 AK/错 account/未知字段/非规范编码；错误消息不含密钥或明文）。

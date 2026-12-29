@@ -11,7 +11,7 @@
 |---|---|---|
 | E0 仓库与工程基线 | ✅ 2026-12-24 | commit `73f3f37`（改名 `9f2cb25`） |
 | E1 密码学密钥体系 | ✅ 2026-12-24 | commit `a17fe05`；`docs/CRYPTO.md` |
-| E2 Vault 容器格式 v1 | 🟨 进行中（5/11） | T2.2b 完成；T2.2c 下一项 |
+| E2 Vault 容器格式 v1 | 🟨 进行中（6/11） | T2.2c 完成；T2.3a 下一项 |
 | E3–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -57,7 +57,7 @@
 | T2.1c | [x] | `header_hash`、`payload_hash`、`rev` 计算；`prev` 字段语义（上一版 payload ciphertext sha256，首版 None） | 同上 + 固定输入 hash 测试 | 同上 | 0.5h |
 | T2.2a | [x] | `seal(ak, vault, seq, prev) -> VaultContainer`：随机 VK → AK wrap（AAD=header_hash）→ payload seal → 组装 | `format/container.rs::seal` + 测试 | `cargo test -p passwdcask-core container` | 1h |
 | T2.2b | [x] | `open(ak, bytes) -> OpenedContainer{Vault, seq, prev, payload_hash, rev}`：严格解析→验 header→unwrap VK→解 payload→校验 vault_id/account| `format/container.rs::open` + 测试 | 同上 | 1h |
-| T2.2c | [ ] | 错误映射（`FormatError`: BadMagic/BadFormat/BadKeyWrap/BadPayload/InvalidJson/InvalidLength）+ 篡改矩阵（改每个字段/截断/尾随字节/错 AK/错 account） | `format/error.rs` + `tests/format_vectors.rs` | `cargo test -p passwdcask-core format` | 1h |
+| T2.2c | [x] | 错误映射（`FormatError`: BadMagic/BadFormat/BadKeyWrap/BadPayload/InvalidJson/InvalidLength）+ 篡改矩阵（改每个字段/截断/尾随字节/错 AK/错 account） | `format/error.rs` + `tests/format_vectors.rs` | `cargo test -p passwdcask-core format` | 1h |
 | T2.3a | [ ] | 限制常量与 `Vault::validate()`：字段数≤200、条目≤50k、字符串长度上限、单条序列化≤100KiB | `vault.rs` + 测试 | `cargo test -p passwdcask-core vault` | 0.5h |
 | T2.3b | [ ] | proptest：任意/截断/超大字节喂 `open` 不 panic（返回 Err） | `tests/format_props.rs` | `cargo test -p passwdcask-core format` | 0.75h |
 | T2.4a | [ ] | 确定性夹具构造（`seal_deterministic`，`#[doc(hidden)]`）+ 生成 3 个 `.cblob` 夹具（single/multi/tombstone）并提交 | `core/tests/fixtures/*.cblob`、`tests/fixtures_gen.rs`（`--ignored` 或环境变量触发） | 夹具存在且 `git status` 干净 | 0.75h |
