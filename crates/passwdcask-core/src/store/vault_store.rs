@@ -6,8 +6,8 @@
 //! bytes and non-secret metadata are stored (`docs/PLAN.md` §7.4).
 
 use super::db::{
-    get_sync_state, latest_blob, save_blob, set_sync_state, BlobRecord, BlobSource, DbError,
-    SyncState,
+    delete_blob, get_sync_state, latest_blob, recent_blobs, save_blob, set_sync_state, BlobRecord,
+    BlobSource, DbError, SyncState,
 };
 use crate::crypto::kdf::KdfParams;
 use crate::crypto::keys::SymKey;
@@ -15,6 +15,9 @@ use crate::format::{container_rev_hex, parse_container, seal, FormatError, Vault
 use crate::vault::Vault;
 use rusqlite::Connection;
 use thiserror::Error;
+
+/// Default maximum number of versions returned by [`VaultStore::history`].
+pub const DEFAULT_HISTORY_LIMIT: usize = 10;
 
 /// Errors from vault store operations.
 #[derive(Debug, Error)]
@@ -59,6 +62,33 @@ impl<'a> VaultStore<'a> {
     /// Wrap a database connection.
     pub fn new(conn: &'a Connection) -> Self {
         Self { conn }
+    }
+
+    /// Latest cached blob (highest `seq`) for `vault_id`, if any.
+    pub fn latest_blob(&self, vault_id: &str) -> Result<Option<BlobRecord>, VaultStoreError> {
+        Ok(latest_blob(self.conn, vault_id)?)
+    }
+
+    /// Up to [`DEFAULT_HISTORY_LIMIT`] (10) most recent versions, newest first.
+    pub fn history(&self, vault_id: &str) -> Result<Vec<BlobRecord>, VaultStoreError> {
+        self.history_with_limit(vault_id, DEFAULT_HISTORY_LIMIT)
+    }
+
+    /// Up to `limit` most recent versions, newest first (`seq DESC, created_at DESC, rev DESC`).
+    pub fn history_with_limit(
+        &self,
+        vault_id: &str,
+        limit: usize,
+    ) -> Result<Vec<BlobRecord>, VaultStoreError> {
+        Ok(recent_blobs(self.conn, vault_id, limit)?)
+    }
+
+    /// Delete one cached blob from the local database only.
+    ///
+    /// Returns `true` if a row was removed. Remote storage is never contacted
+    /// or modified by this method.
+    pub fn delete_local_blob(&self, vault_id: &str, rev: &str) -> Result<bool, VaultStoreError> {
+        Ok(delete_blob(self.conn, vault_id, rev)?)
     }
 
     /// Seal and persist a new vault version.
@@ -348,5 +378,75 @@ mod tests {
 
         assert!(latest_blob(&conn, VAULT_ID).unwrap().is_none());
         assert!(get_sync_state(&conn, VAULT_ID).unwrap().is_none());
+    }
+
+    #[test]
+    fn latest_blob_and_history_return_most_recent_ten() {
+        let conn = open_in_memory().unwrap();
+        let store = VaultStore::new(&conn);
+        let ak = test_ak();
+        let kdf = test_kdf();
+        let vault = test_vault(VAULT_ID);
+
+        let mut saved = Vec::new();
+        for i in 1..=12u64 {
+            let mut version = vault.clone();
+            version.items[0].title = format!("Version {i}");
+            version.updated_at += i;
+            saved.push(store.save_new_version(&ak, &kdf, &version, i * 10).unwrap());
+        }
+        assert_eq!(saved.len(), 12);
+        assert_eq!(saved[11].seq, 12);
+
+        let latest = store.latest_blob(VAULT_ID).unwrap().unwrap();
+        assert_eq!(latest.seq, 12);
+        assert_eq!(latest.rev, saved[11].rev);
+
+        let history = store.history(VAULT_ID).unwrap();
+        assert_eq!(history.len(), DEFAULT_HISTORY_LIMIT);
+        assert_eq!(
+            history.iter().map(|b| b.seq).collect::<Vec<_>>(),
+            vec![12, 11, 10, 9, 8, 7, 6, 5, 4, 3]
+        );
+        assert_eq!(history[0].rev, saved[11].rev);
+        assert_eq!(history[9].rev, saved[2].rev);
+
+        let three = store.history_with_limit(VAULT_ID, 3).unwrap();
+        assert_eq!(
+            three.iter().map(|b| b.seq).collect::<Vec<_>>(),
+            vec![12, 11, 10]
+        );
+        assert!(store.history_with_limit(VAULT_ID, 0).unwrap().is_empty());
+        assert!(store.history("missing-vault").unwrap().is_empty());
+        assert!(store.latest_blob("missing-vault").unwrap().is_none());
+    }
+
+    #[test]
+    fn delete_local_blob_removes_only_local_cache_row() {
+        let conn = open_in_memory().unwrap();
+        let store = VaultStore::new(&conn);
+        let ak = test_ak();
+        let kdf = test_kdf();
+        let vault = test_vault(VAULT_ID);
+
+        let v1 = store.save_new_version(&ak, &kdf, &vault, 10).unwrap();
+        let mut vault2 = vault.clone();
+        vault2.items[0].title = "v2".into();
+        let v2 = store.save_new_version(&ak, &kdf, &vault2, 20).unwrap();
+
+        assert_eq!(store.history(VAULT_ID).unwrap().len(), 2);
+        assert!(store.delete_local_blob(VAULT_ID, &v1.rev).unwrap());
+        assert!(!store.delete_local_blob(VAULT_ID, &v1.rev).unwrap());
+        assert_eq!(store.history(VAULT_ID).unwrap().len(), 1);
+        assert_eq!(store.latest_blob(VAULT_ID).unwrap().unwrap().rev, v2.rev);
+        assert!(get_blob(&conn, VAULT_ID, &v1.rev).unwrap().is_none());
+        assert!(get_blob(&conn, VAULT_ID, &v2.rev).unwrap().is_some());
+
+        // Deleting the last cached blob leaves the store empty but functional.
+        assert!(store.delete_local_blob(VAULT_ID, &v2.rev).unwrap());
+        assert!(store.latest_blob(VAULT_ID).unwrap().is_none());
+        let next = store.save_new_version(&ak, &kdf, &vault, 30).unwrap();
+        assert_eq!(next.seq, 1, "no local history left -> restarts at seq 1");
+        assert_eq!(next.prev, None);
     }
 }
