@@ -260,3 +260,41 @@ RFC 4648 字母表 `A-Z2-7`，容错规则：
 
 `InvalidUri(String)` / `InvalidBase32(String)` / `InvalidParameter(String)` / `InvalidSecret(String)` /
 `InvalidDigits(u8)` / `InvalidPeriod(u64)` / `InvalidAlgorithm(String)`。
+
+## 6. 生成器输出与词表许可（T4.3b）
+
+对应实现与测试：`crates/passwdcask-core/src/generator.rs`、`src/wordlists/`、`tests/generator_props.rs`。
+生成器输出属于敏感凭据：默认只写入加密后的 Vault 或直接展示/复制，不落明文日志、配置或临时文件（见 `PLAN.md` §7.4）。
+
+### 6.1 随机密码
+
+- **策略 [`PasswordPolicy`]**：`len`（1..=1024）、`charsets`（`lowercase` / `uppercase` / `digits` / `symbols` 四个开关）、`exclude_ambiguous`、`require_each`。
+- **字符集常量**：
+  - `LOWERCASE_CHARS = a-z`（26）
+  - `UPPERCASE_CHARS = A-Z`（26）
+  - `DIGIT_CHARS = 0-9`（10）
+  - `SYMBOL_CHARS = !#$%&()*+,-./:;<=>?@[]^_{|}~`（28；不含引号、反斜杠、反引号与空白）
+  - `AMBIGUOUS_CHARS = Il1O0`（`exclude_ambiguous=true` 时从各集合过滤；数字保留 `2-9`）
+- **3 个 preset**：
+  | preset | len | charsets | exclude_ambiguous | require_each |
+  |---|---|---|---|---|
+  | `default_preset()` | 20 | ALL（4 类） | true | true |
+  | `pin_preset()` | 6 | DIGITS_ONLY | false（保留 0/1） | false |
+  | `compatible_preset()` | 16 | ALPHANUMERIC（字母+数字，无符号） | true | true |
+- **校验**（`PasswordPolicy::validate`）顺序：长度越界 → 无字符集 → 启用集合过滤后为空 → `require_each` 时 `len` 小于有效字符集数。错误类型 `GeneratorError`（消息不含密码内容）。
+- **采样**：`random_password` 使用 OS CSPRNG（`getrandom`）256 字节缓冲流 + 拒绝采样选取字符下标（无模偏）；CSPRNG 失败返回 `GeneratorError::Random`，**绝不降级到弱随机**。`require_each=true` 时对缺少任一有效字符集的候选整串拒绝重抽，因此输出在所有满足约束的密码上均匀分布。
+- **熵估计**：`estimate_entropy_bits(&PasswordPolicy)`：无 `require_each` 时为 `len * log2(A)`（`A` = 有效字符集并集大小）；`require_each=true` 时用容斥计算精确合法串数 `N` 并返回 `log2(N)`（对数域避免溢出）；无效策略返回 `0.0`。默认 preset 约 `127.97 bits`。该值衡量生成器输出分布，**不是**用户自选密码的强度（自选强度用 `crypto::policy::assess_password`）。
+
+### 6.2 口令短语（EFF Large Wordlist）
+
+- `passphrase(count, sep, capitalize, add_number)`：`count` ∈ 1..=64；`sep` 非空、≤8 字节、不含控制字符；`capitalize=true` 时每个词首字母大写（仅首字符，如 `drop-down` → `Drop-down`）；`add_number=true` 时末尾追加一位均匀随机的 `0-9` 数字（无分隔符）。
+- **词表**：EFF Large Wordlist（7,776 words），嵌入文件 `crates/passwdcask-core/src/wordlists/eff_large_wordlist.txt`（`include_str!`，原样未修改）。来源：<https://www.eff.org/dice> / <https://www.eff.org/files/2016/07/18/eff_large_wordlist.txt>；作者 Electronic Frontier Foundation；许可 **CC BY 3.0 US**；SHA-256 `addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e`；署名与许可见 `src/wordlists/EFF-LICENSE.md` 与 `docs/DEPENDENCIES.md`。
+- **采样**：`getrandom` 两字节拒绝采样从 7776 词中均匀独立抽取（有放回，无模偏）；大写/数字选项不改变词选择均匀性。
+- **熵估计**：`estimate_passphrase_entropy_bits(count, add_number)` = `count * log2(7776)`（每词 ≈12.925 bit）+ `add_number ? log2(10) : 0`；`count == 0` 返回 `0.0`。
+- **中文词表**：来源/许可待确认；当前只预留接口 `wordlists::WordlistKind::Chinese` / `wordlists::zh::zh_words() -> None`、`ZH_WORDLIST_AVAILABLE = false`，未打包任何中文词表。
+
+### 6.3 PIN
+
+- `pin(len)`：`len` ∈ `MIN_PIN_LEN..=MAX_PIN_LEN`（4..=12）；仅数字 `0-9`，保留 `0`/`1`（不做易混过滤），均匀无模偏采样。
+- `PasswordPolicy::pin_policy(len)`：PIN 模式策略，强制 digits-only、`exclude_ambiguous=false`、`require_each=false`（覆盖密码模式开关）；`pin_preset()` = `pin_policy(6)`。
+- 越界返回 `GeneratorError::PinLengthOutOfRange { len, min, max }`。

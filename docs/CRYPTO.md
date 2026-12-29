@@ -106,3 +106,17 @@ pub fn unwrap_key(wrapping: &SymKey, sealed: &Sealed, aad: &[u8]) -> Result<SymK
 
 - 所有密文域带 `v1` info/AAD 前缀与容器 `format:1`；更换算法/参数时新增 info 前缀与 format 版本，解密端按版本分派。
 - 改主密码 = 用新 KDF 重算 `password_hash → MUK → AK`，再用新 AK 重新 wrap 既有随机 `VK`（payload 不重加密；E2/E5 实现）。
+
+## 10. 随机密码 / 口令短语 / PIN 生成（E4）
+
+对应实现：`crates/passwdcask-core/src/generator.rs`、`src/wordlists/`；策略细节见 `docs/FORMAT.md` §6。
+
+- **随机源**：只用 OS CSPRNG（`getrandom`，失败即 `GeneratorError::Random` 返回错误，不降级、不重试弱源）。字节按 256B 缓冲批量取用。
+- **无偏采样**：字符/词表索引采用拒绝采样：
+  - 单字节集合（`n <= 256`）：取 `b < 256 - (256 % n)` 后 `b % n`；
+  - 词表集合（`n = 7776`）：取 16-bit 值 `v < 65536 - (65536 % n)` 后 `v % n`。
+  因此不存在 `% n` 模偏；`require_each` 通过整串拒绝重抽（条件均匀分布）实现必含各类字符。
+- **字符集与易混字符**：固定 ASCII 集合（lower/upper/digits/symbols，符号集不含引号/反斜杠/反引号/空白）；`exclude_ambiguous` 过滤 `Il1O0`；PIN 模式不使用该过滤（保留 0/1）。
+- **口令短语词表**：EFF Large Wordlist（7,776 词，CC BY 3.0 US，EFF；嵌入原样文件，SHA-256 与署名见 `src/wordlists/EFF-LICENSE.md`、`docs/DEPENDENCIES.md`）。中文词表仅预留接口、尚未打包。
+- **熵估计**：`estimate_entropy_bits(policy)` 对随机密码按有效字符集并集及 `require_each` 约束精确计算（容斥，对数域）；`estimate_passphrase_entropy_bits(count, add_number)` = `count*log2(7776)+add_number*log2(10)`。默认 20 位全字符集密码约 127.97 bits，4 词口令短语约 51.70 bits（加随机数字约 55.02 bits）。
+- **落盘约束**：生成结果不得写入日志/配置/临时文件；只有插入 Vault 并整包加密后允许落盘（`PLAN.md` §7.4）。
