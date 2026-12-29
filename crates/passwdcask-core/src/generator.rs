@@ -207,9 +207,83 @@ impl Default for PasswordPolicy {
     }
 }
 
+/// Generate a random password according to `policy`.
+///
+/// Uses rejection sampling over OS CSPRNG bytes (`getrandom`) so that every
+/// character index is drawn with no modulo bias. When `require_each` is true,
+/// candidate passwords missing any effective enabled charset are rejected and
+/// redrawn; every returned password therefore contains at least one character
+/// from each enabled charset (after ambiguous-character filtering).
+pub fn random_password(policy: &PasswordPolicy) -> Result<String, GeneratorError> {
+    policy.validate()?;
+    let sets = policy.charsets.effective_sets(policy.exclude_ambiguous);
+    debug_assert!(!sets.is_empty() && sets.iter().all(|set| !set.is_empty()));
+    let combined: Vec<u8> = sets.iter().flatten().copied().collect();
+    debug_assert!(combined.len() <= 256, "charset must fit in one byte");
+
+    let mut rng = RandomStream::new();
+    loop {
+        let mut candidate = Vec::with_capacity(policy.len);
+        for _ in 0..policy.len {
+            let index = rng.uniform_index(combined.len())?;
+            candidate.push(combined[index]);
+        }
+        if policy.require_each
+            && !sets
+                .iter()
+                .all(|set| candidate.iter().any(|byte| set.contains(byte)))
+        {
+            continue;
+        }
+        return Ok(candidate.into_iter().map(char::from).collect());
+    }
+}
+
+/// Buffered OS-CSPRNG byte stream to avoid one syscall per random byte.
+struct RandomStream {
+    buf: [u8; 256],
+    pos: usize,
+}
+
+impl RandomStream {
+    fn new() -> Self {
+        Self {
+            buf: [0u8; 256],
+            pos: 256,
+        }
+    }
+
+    fn next_byte(&mut self) -> Result<u8, GeneratorError> {
+        if self.pos >= self.buf.len() {
+            getrandom::fill(&mut self.buf).map_err(|e| GeneratorError::Random(e.to_string()))?;
+            self.pos = 0;
+        }
+        let byte = self.buf[self.pos];
+        self.pos += 1;
+        Ok(byte)
+    }
+
+    /// Uniform integer in `0..n` using rejection sampling (no modulo bias).
+    /// Requires `1 <= n <= 256`.
+    fn uniform_index(&mut self, n: usize) -> Result<usize, GeneratorError> {
+        debug_assert!((1..=256).contains(&n));
+        let n_u16 = n as u16;
+        let accept_limit = 256u16 - (256u16 % n_u16);
+        loop {
+            let value = u16::from(self.next_byte()?);
+            if value < accept_limit {
+                return Ok(usize::from(value % n_u16));
+            }
+        }
+    }
+}
+
 /// Errors produced by password policy validation and generation.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum GeneratorError {
+    /// OS CSPRNG failed while generating randomness (never falls back to weak RNG).
+    #[error("random source failure: {0}")]
+    Random(String),
     /// Requested length is outside the supported bounds.
     #[error("password length {len} is outside [{min}, {max}]")]
     LengthOutOfRange {
@@ -441,5 +515,155 @@ mod tests {
         };
         let msg = err.to_string();
         assert!(msg.contains("2") && msg.contains("4"), "{msg}");
+    }
+
+    #[test]
+    fn random_password_default_preset_satisfies_policy() {
+        let policy = PasswordPolicy::default_preset();
+        let sets = policy.charsets.effective_sets(policy.exclude_ambiguous);
+        let all_allowed: Vec<u8> = sets.iter().flatten().copied().collect();
+        let ambiguous = AMBIGUOUS_CHARS.as_bytes();
+
+        for _ in 0..50 {
+            let password = random_password(&policy).unwrap();
+            assert_eq!(password.len(), 20);
+            assert!(password.bytes().all(|b| all_allowed.contains(&b)));
+            assert!(password.bytes().all(|b| !ambiguous.contains(&b)));
+            assert!(
+                password.bytes().any(|b| sets[0].contains(&b)),
+                "needs lowercase"
+            );
+            assert!(
+                password.bytes().any(|b| sets[1].contains(&b)),
+                "needs uppercase"
+            );
+            assert!(
+                password.bytes().any(|b| sets[2].contains(&b)),
+                "needs digit"
+            );
+            assert!(
+                password.bytes().any(|b| sets[3].contains(&b)),
+                "needs symbol"
+            );
+        }
+    }
+
+    #[test]
+    fn random_password_respects_exclude_ambiguous_flag() {
+        let policy = PasswordPolicy {
+            len: 512,
+            charsets: Charsets::DIGITS_ONLY,
+            exclude_ambiguous: true,
+            require_each: false,
+        };
+        let password = random_password(&policy).unwrap();
+        assert_eq!(password.len(), 512);
+        assert!(password.bytes().all(|b| (b'2'..=b'9').contains(&b)));
+        assert!(!password.contains('0') && !password.contains('1'));
+
+        let policy = PasswordPolicy {
+            exclude_ambiguous: false,
+            ..policy
+        };
+        let password = random_password(&policy).unwrap();
+        assert_eq!(password.len(), 512);
+        assert!(password.bytes().all(|b| b.is_ascii_digit()));
+        // With 512 digits from 0..=9, at least one of 0/1 must appear (p ≈ 1 - 0.8^512).
+        assert!(password.contains('0') || password.contains('1'));
+    }
+
+    #[test]
+    fn random_password_require_each_at_minimal_length() {
+        let policy = PasswordPolicy {
+            len: 4,
+            charsets: Charsets::ALL,
+            exclude_ambiguous: true,
+            require_each: true,
+        };
+        let sets = policy.charsets.effective_sets(true);
+        for _ in 0..30 {
+            let password = random_password(&policy).unwrap();
+            assert_eq!(password.len(), 4);
+            for set in &sets {
+                assert!(password.bytes().any(|b| set.contains(&b)));
+            }
+            assert!(password
+                .bytes()
+                .all(|b| !AMBIGUOUS_CHARS.as_bytes().contains(&b)));
+        }
+    }
+
+    #[test]
+    fn random_password_without_require_each_can_be_short() {
+        let policy = PasswordPolicy {
+            len: 1,
+            charsets: Charsets::ALPHANUMERIC,
+            exclude_ambiguous: false,
+            require_each: false,
+        };
+        let allowed: Vec<u8> = [
+            LOWERCASE_CHARS.as_bytes(),
+            UPPERCASE_CHARS.as_bytes(),
+            DIGIT_CHARS.as_bytes(),
+        ]
+        .concat();
+        for _ in 0..30 {
+            let password = random_password(&policy).unwrap();
+            assert_eq!(password.len(), 1);
+            assert!(allowed.contains(&password.as_bytes()[0]));
+        }
+    }
+
+    #[test]
+    fn random_password_single_charset_and_pin_like() {
+        let policy = PasswordPolicy::pin_preset();
+        for _ in 0..30 {
+            let pin = random_password(&policy).unwrap();
+            assert_eq!(pin.len(), 6);
+            assert!(pin.bytes().all(|b| b.is_ascii_digit()));
+        }
+    }
+
+    #[test]
+    fn random_password_handles_boundary_lengths_and_is_fresh() {
+        let policy = PasswordPolicy {
+            len: MAX_PASSWORD_LEN,
+            charsets: Charsets::ALL,
+            exclude_ambiguous: true,
+            require_each: true,
+        };
+        let long = random_password(&policy).unwrap();
+        assert_eq!(long.len(), MAX_PASSWORD_LEN);
+
+        let policy = PasswordPolicy::default_preset();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..100 {
+            assert!(seen.insert(random_password(&policy).unwrap()));
+        }
+    }
+
+    #[test]
+    fn random_password_rejects_invalid_policy() {
+        let mut policy = PasswordPolicy::default_preset();
+        policy.len = 0;
+        assert!(matches!(
+            random_password(&policy),
+            Err(GeneratorError::LengthOutOfRange { len: 0, .. })
+        ));
+
+        policy.len = 20;
+        policy.charsets = Charsets::new(false, false, false, false);
+        assert_eq!(random_password(&policy), Err(GeneratorError::NoCharsets));
+
+        policy.charsets = Charsets::ALL;
+        policy.len = 2;
+        policy.require_each = true;
+        assert_eq!(
+            random_password(&policy),
+            Err(GeneratorError::LengthTooShortForRequiredCharsets {
+                len: 2,
+                required: 4,
+            })
+        );
     }
 }

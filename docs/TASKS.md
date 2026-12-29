@@ -13,7 +13,7 @@
 | E1 密码学密钥体系 | ✅ 2026-12-24 | commit `a17fe05`；`docs/CRYPTO.md` |
 | E2 Vault 容器格式 v1 | ✅ 2026-12-29 | 11/11 完成；`docs/FORMAT.md` 定稿 |
 | E3 TOTP | ✅ 2026-12-29 | 7/7 完成 |
-| E4 密码生成器 | 🟨 进行中（1/8） | T4.1a 完成；T4.1b 下一项 |
+| E4 密码生成器 | 🟨 进行中（2/8） | T4.1b 完成；T4.1c 下一项 |
 | E5–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -83,7 +83,7 @@
 | ID | 状态 | 微任务 | 交付物 / 改动 | 验收 | 估算 |
 |---|---|---|---|---|---|
 | T4.1a | [x] | `PasswordPolicy`（len/charsets/exclude_ambiguous/require_each）+ 3 个 preset（默认 20 位 / PIN 6 / 兼容） | `core/src/generator.rs` | `cargo test -p passwdcask-core generator` | 0.75h |
-| T4.1b | [ ] | `random_password(policy)`：均匀采样无模偏、必含各类、排除 I/l/1/O/0 等易混 | `generator.rs` | 同上 | 1h |
+| T4.1b | [x] | `random_password(policy)`：均匀采样无模偏、必含各类、排除 I/l/1/O/0 等易混 | `generator.rs` | 同上 | 1h |
 | T4.1c | [ ] | 属性/统计测试：长度、字符集、必含类、10 万次字符分布近似均匀 | `tests/generator_props.rs` | 绿 | 1h |
 | T4.2a | [ ] | 引入 EFF 英文词表（CC-BY，注明来源）嵌入为资源 + 中文可选词表（来源待确认，先留接口） | `core/src/wordlists/…`、`docs/DEPENDENCIES.md` 注明 EFF | 编译通过 | 0.75h |
 | T4.2b | [ ] | `passphrase(count,sep,capitalize,add_number)` | `generator.rs` | 单测 | 0.75h |
