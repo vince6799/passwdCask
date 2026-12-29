@@ -354,6 +354,50 @@ pub fn seal(
     ))
 }
 
+/// Deterministic sealing for fixtures and known-answer tests only.
+///
+/// Identical inputs (including the injected VK and nonces) always produce the
+/// same container bytes. **Never use this for real data**: repeated nonces under
+/// the same key destroy AEAD confidentiality. Production code must use [`seal`].
+#[doc(hidden)]
+pub fn seal_deterministic(
+    ak: &SymKey,
+    kdf: &KdfParams,
+    vault: &Vault,
+    seq: u64,
+    prev: Option<&str>,
+    vk: &SymKey,
+    wrap_nonce: &[u8; NONCE_LEN],
+    payload_nonce: &[u8; NONCE_LEN],
+) -> Result<VaultContainer, FormatError> {
+    vault
+        .validate()
+        .map_err(|e| FormatError::BadPayload(format!("vault validation failed: {e}")))?;
+    let header = ContainerHeader::new(
+        vault.account_id.clone(),
+        vault.id.clone(),
+        seq,
+        prev.map(str::to_string),
+        kdf.clone(),
+    );
+    header.validate()?;
+    let header_hash = header.header_hash()?;
+
+    let wrapped = crate::crypto::aead::seal_with_nonce(ak, wrap_nonce, vk.expose(), &header_hash)
+        .map_err(|e| FormatError::BadKeyWrap(format!("vault key wrap failed: {e}")))?;
+    let plaintext =
+        serde_json::to_vec(vault).map_err(|e| FormatError::InvalidJson(e.to_string()))?;
+    let sealed_payload =
+        crate::crypto::aead::seal_with_nonce(vk, payload_nonce, &plaintext, &header_hash)
+            .map_err(|e| FormatError::BadPayload(format!("payload seal failed: {e}")))?;
+
+    Ok(VaultContainer::new(
+        header,
+        KeyWrap::from_sealed(&wrapped),
+        PayloadBlob::from_sealed(&sealed_payload),
+    ))
+}
+
 /// Decrypt a container's payload back to plaintext bytes using `ak`.
 ///
 /// This is the low-level half of `open` (T2.2b): it validates the header,
@@ -1256,6 +1300,58 @@ mod tests {
         let container = seal_raw(&ak, sample_header(), br#"{"id":"x"}"#);
         assert!(matches!(
             open(&ak, &container.to_canonical_bytes().unwrap()),
+            Err(FormatError::BadPayload(_))
+        ));
+    }
+
+    #[test]
+    fn seal_deterministic_is_repeatable_and_decrypts() {
+        let ak = SymKey::random().unwrap();
+        let kdf = sample_kdf();
+        let vault = sample_vault_payload();
+        let vk = SymKey::from_bytes([0x56; 32]);
+        let wrap_nonce = [0x11; NONCE_LEN];
+        let payload_nonce = [0x22; NONCE_LEN];
+
+        let a = seal_deterministic(&ak, &kdf, &vault, 1, None, &vk, &wrap_nonce, &payload_nonce)
+            .unwrap();
+        let b = seal_deterministic(&ak, &kdf, &vault, 1, None, &vk, &wrap_nonce, &payload_nonce)
+            .unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.key_wrap.nonce, wrap_nonce);
+        assert_eq!(a.payload.nonce, payload_nonce);
+        assert_eq!(
+            a.to_canonical_bytes().unwrap(),
+            b.to_canonical_bytes().unwrap()
+        );
+
+        let opened = open(&ak, &a.to_canonical_bytes().unwrap()).unwrap();
+        assert_eq!(opened.vault, vault);
+
+        // Different injected nonce -> different ciphertext bytes.
+        let other_nonce = seal_deterministic(
+            &ak,
+            &kdf,
+            &vault,
+            1,
+            None,
+            &vk,
+            &[0x99; NONCE_LEN],
+            &payload_nonce,
+        )
+        .unwrap();
+        assert_ne!(other_nonce, a);
+        assert_eq!(
+            other_nonce.header_hash().unwrap(),
+            a.header_hash().unwrap(),
+            "nonces are not part of header_hash"
+        );
+
+        // Deterministic sealing still validates the vault.
+        let mut bad = vault.clone();
+        bad.name = "n".repeat(crate::vault::MAX_VAULT_NAME_LEN + 1);
+        assert!(matches!(
+            seal_deterministic(&ak, &kdf, &bad, 1, None, &vk, &wrap_nonce, &payload_nonce),
             Err(FormatError::BadPayload(_))
         ));
     }

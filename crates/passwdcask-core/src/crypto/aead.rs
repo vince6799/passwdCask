@@ -69,7 +69,7 @@ pub fn open_sealed(key: &SymKey, sealed: &Sealed, aad: &[u8]) -> Result<Vec<u8>,
 
 /// Deterministic sealing for known-answer tests only. Never use for real data:
 /// a repeated nonce under the same key destroys AEAD confidentiality.
-fn seal_with_nonce(
+pub(crate) fn seal_with_nonce(
     key: &SymKey,
     nonce: &[u8; NONCE_LEN],
     plaintext: &[u8],

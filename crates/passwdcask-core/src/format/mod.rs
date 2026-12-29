@@ -15,6 +15,7 @@ pub mod error;
 
 pub use container::{
     container_rev, container_rev_hex, decrypt_payload, open, parse_container, seal,
-    ContainerHeader, KeyWrap, OpenedContainer, PayloadBlob, VaultContainer, FORMAT_VERSION, MAGIC,
+    seal_deterministic, ContainerHeader, KeyWrap, OpenedContainer, PayloadBlob, VaultContainer,
+    FORMAT_VERSION, MAGIC,
 };
 pub use error::FormatError;

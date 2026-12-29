@@ -170,3 +170,18 @@ magic, format, account_id, vault_id, seq, prev, kdf, key_wrap, payload
 | `InvalidLength(String)` | `account_id`/`vault_id` 非 32 位小写 hex、`prev` 非 64 位小写 hex、nonce 非 24 B 等 |
 
 篡改矩阵测试见 `crates/passwdcask-core/tests/format_vectors.rs`（每个字段篡改/截断/尾随字节/单字节翻转/错 AK/错 account/未知字段/非规范编码；错误消息不含密钥或明文）。
+
+## 3. 夹具（T2.4a）
+
+`crates/passwdcask-core/tests/fixtures/` 提交 3 个确定性 `.cblob`（全部为假数据，固定测试密钥/随机数）：
+
+| 文件 | seq | prev | 内容 |
+|---|---|---|---|
+| `single.cblob` | 1 | `null` | 1 个 Login 条目（username/password/url/TOTP 字段） |
+| `multi.cblob` | 2 | `single` 的 `payload_hash` | 3 个条目（Login、SecureNote、CreditCard，含标签/收藏/备注） |
+| `tombstone.cblob` | 3 | `multi` 的 `payload_hash` | 同上，其中 SecureNote 为 tombstone（`deleted_at` 非空） |
+
+- 固定输入（`tests/support/mod.rs`）：`account_id=001122…eeff`、`vault_id=ffeedd…1100`、AK=`0x42`×32、VK=`0x56`×32、KDF 65536/3/4 salt=`ab`×16、nonces `0x11/0x12`（single）、`0x21/0x22`（multi）、`0x31/0x32`（tombstone，依次为 wrap/payload）。
+- 使用 `format::seal_deterministic`（`#[doc(hidden)]`，仅夹具/向量用；生产必须用 `seal`）。
+- 重新生成：`cargo test -p passwdcask-core --test fixtures_gen -- --ignored`；
+  常规测试 `fixtures_are_deterministic` 校验已提交夹具与重新计算结果逐字节一致。
