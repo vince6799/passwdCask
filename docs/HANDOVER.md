@@ -2,6 +2,32 @@
 
 > 规则见 `docs/AGENT_RULES.md`。新记录写在上方，保留最近 3 次。当前记录：
 
+## 2026-12-30 00:53（E5 本地存储/会话推进到 10/13，会话收尾）
+
+- **生成时间 / AFP 快照**（北京时间 2026-12-30 00:53；`scripts/afp.sh` level=ok，tier=medium）：
+  - 5h：**15.05%**（1505.37 / 10000），reset_at `2026-12-30T04:34:43+08:00`
+  - weekly：**87.01%**（30455.09 / 35000），reset_at `2027-01-04T00:00:00+08:00`；monthly：30.46%
+  - ⚠️ weekly 距 soft(88%) 仅 ~1%：下次开始先跑 `bash scripts/afp.sh`；若 exit 2/3 直接按规则写交接/停工，不开新任务。
+- **本轮完成（E5 T5.1b–T5.3c / T5.4a / T5.4b，均已验证并 push）**：
+  - T5.1b `dde2616`、T5.2a `c0cc12d`、T5.2b `fd38c5c`、T5.2c `3170684`、T5.3a `98ace5b`、T5.3b `a9efdb2`、T5.3c `11a3405`、T5.4a `82c42d3`、T5.4b `ec828b5`。
+  - 结果：`store/{paths,db,vault_store}.rs` + `session.rs` 完成；`cargo test --workspace` 全绿（155 unit + 所有集成测试；单测含 Argon2 退避测试约 10s）。
+- **git 状态**：`HEAD` 为 `ec828b5`（本交接随后作为 docs commit 推送）；`git status -sb` 干净且与 `origin/main` 同步；push 成功。
+- **下一个微任务**：**T5.5a** — `DeviceConfig`（TOML，`~/.config/passwdcask/config.toml`，0600）。
+  - 交付：`crates/passwdcask-core/src/config.rs`（当前占位）；仅非密字段 `account_id` / `vault_id` / `remotes[]`（MVP 每个 vault 0..1 个 remote；列表预留后续主+备）；**禁止**主密码/Secret Key/任何密钥/token（见 PLAN §7.4）；不含默认仓库。
+  - 验收：`cargo test -p passwdcask-core config`（序列化/权限测试）；可用 `store::paths::{AppPaths, write_private_file}` 写 0600。
+  - 注意：`RemoteConfig` 详细字段在 T6.2a 才定义（Local/WebDAV/Git provider+api_base+owner/repo/branch/path）；T5.5a 可先定义薄封装/占位或按 T6.2a 规划最小字段，避免与 T6.2a 冲突。
+- **进行中**：无。
+- **本轮决策/实现要点**：
+  1. 新依赖：`dirs 5`（T5.1a）、`rusqlite 0.31 bundled`（T5.2a），均已记入 `docs/DEPENDENCIES.md`。
+  2. SQLite schema v1：`meta(key,value)`；`blobs(vault_id,rev,seq,source,created_at,bytes)` PK`(vault_id,rev)` + 2 个索引；`sync_state(vault_id,last_rev,last_seq,dirty,last_sync_at)`；`attempts(scope,failures,last_failed_at,locked_until)`；`user_version=1` 事务迁移，未来版本拒绝（不降级）。PRAGMA：`foreign_keys=ON`、`busy_timeout=5000`、`temp_store=MEMORY`、`secure_delete=ON`；DB 文件 0600 并在打开时收紧。
+  3. DAO：`save_blob`（INSERT OR IGNORE 幂等）、`get_blob`、`latest_blob`、`recent_blobs`、`prune_history`、`delete_blob`、`get/set_sync_state`、`get_attempts`、`record_attempt_failure`、`set_attempts_locked_until`、`reset_attempts`；排序统一 `seq DESC, created_at DESC, rev DESC`；非法整数/来源返回 `DbError`。
+  4. Session（较 T5.3a 调整）：`vault: Option<Vault>`；`vault()/vault_mut()/account_key()` 返回 `Option`（锁定后 None）；`lock()` 调用 `Vault::zeroize()` + `SymKey::zeroize()`，`Drop` 调用 `lock()`；`Vault::zeroize()` 已加入 `vault.rs`。
+  5. 退避：`Session::unlock_with_backoff(conn, scope, blob, password, secret_key, now)`；`now` 注入；`locked_until > now` 直接 `LockedOut`（不跑 KDF、不计数）；成功清零；失败计数；`unlock_backoff_secs`: <5 次 0，第 5 次 30s、之后每多 1 次翻倍，上限 24h (`MAX_BACKOFF_SECS=86400`)；第 5 次及以后当次即返回 `LockedOut{locked_until,now}`；错密码/错 Secret Key 都 `Format(BadKeyWrap)` 且消息相同。
+  6. `VaultStore::save_new_version(ak,kdf,vault,now) -> SavedVersion`：单事务内取最新 blob 求 `seq+1`/`prev=最新 payload_hash`（首版 seq=1/prev=None）→ seal → INSERT blob(source=Local,created_at) → `sync_state.dirty=true`（保留 `last_rev/last_seq/last_sync_at`）；已提供 `latest_blob` / `history()`（最近 10）/ `history_with_limit` / `delete_local_blob`（只删本地缓存，不动远端）。
+  7. 测试覆盖：`tests/store_paths.rs`、`tests/store_db.rs`、`tests/session_unlock.rs`；单测覆盖 schema/DAO/session lock/unlock/backoff/save_new_version/history/delete。
+- **未决问题**：无阻塞；`sync_state` 字段当前语义为“远端跟踪 (last_rev/last_seq/last_sync_at) + dirty 本地待推送”，T6 同步引擎若需调整可改（尚无外部依赖）。
+- **环境备注**：arkcli SSO 可用；AFP 正常；新依赖已下载构建通过；push 成功；工作区干净。
+
 ## 2026-12-30（E4 完成 + E5 启动，会话收尾）
 
 - **生成时间 / AFP 快照**：北京时间 2026-12-30 00:12（`scripts/afp.sh` exit 0，level=ok，tier=medium）。
@@ -26,27 +52,3 @@
   6. E5 T5.1a：新增直接依赖 `dirs 5`（DEPENDENCIES 已记）；`store.rs` 改为 `store/{mod,paths}.rs`；`--home` 覆盖采用 `<home>/.config/passwdcask/` 与 `<home>/.local/share/passwdcask/`，数据库名 `passwdcask.db`；`ensure_private_dir` 创建并收紧 0700、`write_private_file` 创建/收紧 0600（Unix），空 `--home` 返回 `PathError::InvalidHome`。
 - **未决问题**：无阻塞（E4 `SYMBOL_CHARS`/预设/`MIN_PIN_LEN=4,MAX_PIN_LEN=12` 为本轮选定默认；如需调整请用户确认）。
 - **环境备注**：arkcli SSO 可用；AFP 正常；新依赖 `dirs 5` 已下载并通过构建；push 成功；工作区干净。
-
-## 2026-12-29（E2 + E3 完成，会话收尾）
-
-- **生成时间 / AFP 快照**：北京时间 2026-12-29 23:11（`scripts/afp.sh` exit 0，level=ok，tier=medium）。
-  - 5h：**27.41%**（2740.88 / 10000），reset_at `2026-12-29T23:34:00+08:00`
-  - weekly：**81.45%**（28507.26 / 35000），reset_at `2027-01-04T00:00:00+08:00`；monthly：28.51%
-  - 本轮消耗估算：5h 18.04% → 27.41%；weekly 78.77% → 81.45%。
-- **本轮完成（E2 11/11 + E3 7/7，全部已验证并 push）**：
-  - E2：T2.1a `8847ca0`、T2.1b `75480b9`、T2.1c `8467a30`、T2.2a `d5188ce`、T2.2b `f2e569d`、T2.2c `9636cf5`、T2.3a `b991b5e`、T2.3b `3d01c6e`、T2.4a `d619a50`（fix `76547db`）、T2.4b `401222d`（fix `235be35`）、T2.5a `abbce4e`。
-  - E3：T3.1a `ae3fc93`、T3.1b `ad2e75f`、T3.2a `dc82c58`、T3.2b `b96e6ba`、T3.3a `8ea28f3`、T3.3b `e29cd92`、T3.4a `9bb8b01`。
-  - 结果：`docs/FORMAT.md` 定稿 v1（含容器/Vault/TOTP §5）；核心 `vault.rs`、`format/{container,error,mod}.rs`、`totp.rs` 完整实现；单测/向量/属性/夹具/golden 全绿（工作区 `cargo test --workspace` 全部通过）。
-- **git 状态**：`HEAD` 为 `9bb8b01`（本交接随后作为 docs commit 推送）；`git status -sb` 干净且与 `origin/main` 同步；SSH push 正常。
-- **下一个微任务**：**T4.1a** — `PasswordPolicy`（len/charsets/exclude_ambiguous/require_each）+ 3 个 preset（默认 20 位 / PIN 6 / 兼容）。
-  - 验收：`cargo test -p passwdcask-core generator`
-  - 第一步：实现 `crates/passwdcask-core/src/generator.rs`（当前占位）；按 `docs/TASKS.md` E4 定义字段/常量/错误；测试用断言覆盖 3 个 preset 与前后置约束（T4.1b 才实现随机生成）。
-- **进行中**：无。
-- **本轮决策/偏差（均已写入对应文档）**：
-  1. `header_hash` 覆盖 7 个头部字段（`magic, format, account_id, vault_id, seq, prev, kdf`，含 `kdf` 防降级）；修正了旧 TASKS/CRYPTO 的「前 6 字段」笔误，已同步 FORMAT §2.2 / CRYPTO §3-4 / TASKS。
-  2. `seal` 实际签名为 `seal(ak, kdf, vault, seq, prev)`（容器需存 kdf，多一个参数）；`seal`/`open` 均调用 `Vault::validate()`；限制常量见 FORMAT §1.6（id64/title1024/notes16K/value64K/label256/tag128/单条≤100KiB/字段≤200/条目≤50k）。
-  3. 容器严格解析：未知/重复字段拒绝、输入必须与规范重编码逐字节一致、id 为 32 位小写 hex、`prev` 首版 `null`；`seal_deterministic` 为 `#[doc(hidden)]` 且带 `#[allow(clippy::too_many_arguments)]`；夹具生成器 `tests/fixtures_gen.rs --ignored`，`fixtures_are_deterministic` 为常规测试。
-  4. TOTP：`period` 允许 1..=3600（默认 30，UI/常规用 30/60），`digits` 仅 6/8，secret 1..=128 字节；Base32 自定义解码（不引入 base32 crate），容忍无 padding/小写/空白，拒绝长度 mod 8∈{1,3,6} 与非零尾部填充位；URI query issuer 优先于 label；未知参数忽略、已知重复拒绝；`TotpView.remaining` 范围 **1..=period**（边界显示新周期完整秒数，不出现 0）；`TotpConfig`/`TotpView` Debug 分别脱敏 secret/code。新增依赖 `hmac 0.12` / `sha1 0.10` 已记入 `docs/DEPENDENCIES.md`。
-  5. T2.4a/T2.4b 夹具与 E3 TOTP 均已提交；T2.3a 的 `MAX_*` 值属本轮选定默认，若用户希望调整可后续改。
-- **未决问题**：无阻塞；如需把 TOTP period 限制收紧为仅 30/60 或调整 `MAX_*` 限额，请用户确认（目前按上述默认执行）。远程存储已定案（2026-12-29，详见 `docs/PLAN.md` §7.2）：MVP-0 = LocalFolder + WebDAV + 用户自配 GitHub（无内置默认仓库，`caskdb` 仅开发期手动冒烟示例）；Git 配置预留 `provider`/`api_base` 供后续 GitLab/Gitea；消费级网盘现阶段用「同步文件夹 + LocalFolder」，原生 OAuth API 放长期；每个 vault 仅允许 1 个 remote，后续扩展主+备。T5.5a/T6.2a/T6.2b/T7.3e/T7.5a/T7.6a/T8.5a/T10.8a 已同步。另新增硬性要求 `PLAN.md` §7.4「落盘数据安全（默认拒绝明文落盘）」：SQLite/配置/日志/临时文件/前端存储/导出等全部约束；`DeviceConfig` 不再存明文 `device_secret_key`（改为 CredStore/keyring 或解锁输入），T5.5a/T5.5b/T5.6a/T12.2c 与 AGENT_RULES 安全红线已同步；同时补正 TASKS 中遗留的 E2 进度（T2.4b [x]，E2 ✅ 11/11）。
-- **环境备注**：arkcli SSO 可用；AFP 查询正常（tier=medium，5h 总量 10000 / weekly 35000）；`git push origin main` 成功；工作区无未提交改动。
