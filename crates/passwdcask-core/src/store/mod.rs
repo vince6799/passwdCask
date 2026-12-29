@@ -6,6 +6,7 @@
 
 pub mod db;
 pub mod paths;
+pub mod vault_store;
 
 pub use db::{
     delete_blob, get_attempts, get_blob, get_sync_state, latest_blob, migrate, open,
@@ -17,3 +18,4 @@ pub use paths::{
     ensure_private_dir, ensure_private_file_permissions, write_private_file, AppPaths, PathError,
     APP_DIR_NAME, CONFIG_FILE_NAME, DATABASE_FILE_NAME,
 };
+pub use vault_store::{SavedVersion, VaultStore, VaultStoreError};
