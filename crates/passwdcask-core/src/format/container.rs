@@ -1,8 +1,10 @@
 //! Container structures, canonical JSON encoding, and strict parsing (v1).
 
-use crate::crypto::aead::{Sealed, NONCE_LEN};
+use crate::crypto::aead::{open_sealed, seal as aead_seal, Sealed, NONCE_LEN};
 use crate::crypto::kdf::KdfParams;
+use crate::crypto::keys::{unwrap_key, wrap_key, SymKey};
 use crate::format::FormatError;
+use crate::vault::Vault;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
@@ -302,6 +304,66 @@ pub fn container_rev_hex(bytes: &[u8]) -> String {
     hex::encode(container_rev(bytes))
 }
 
+/// Seal a vault payload into a new v1 container.
+///
+/// Steps: build and validate the header → compute `header_hash` → generate a
+/// fresh random Vault Key (VK) → wrap VK under `ak` (AEAD AAD = `header_hash`)
+/// → serialize `vault` as compact JSON → seal it under VK (same AAD) →
+/// assemble. The VK is zeroized on drop.
+///
+/// `kdf` is stored in the header (and therefore covered by `header_hash`);
+/// callers must validate it with [`KdfParams::validate`] before sealing.
+///
+/// `prev` is the previous container's `payload_hash` (hex), or `None` for the
+/// first version.
+pub fn seal(
+    ak: &SymKey,
+    kdf: &KdfParams,
+    vault: &Vault,
+    seq: u64,
+    prev: Option<&str>,
+) -> Result<VaultContainer, FormatError> {
+    let header = ContainerHeader::new(
+        vault.account_id.clone(),
+        vault.id.clone(),
+        seq,
+        prev.map(str::to_string),
+        kdf.clone(),
+    );
+    header.validate()?;
+    let header_hash = header.header_hash()?;
+
+    let vk = SymKey::random()
+        .map_err(|e| FormatError::BadKeyWrap(format!("vault key generation failed: {e}")))?;
+    let wrapped = wrap_key(ak, &vk, &header_hash)
+        .map_err(|e| FormatError::BadKeyWrap(format!("vault key wrap failed: {e}")))?;
+
+    let plaintext =
+        serde_json::to_vec(vault).map_err(|e| FormatError::InvalidJson(e.to_string()))?;
+    let sealed_payload = aead_seal(&vk, &plaintext, &header_hash)
+        .map_err(|e| FormatError::BadPayload(format!("payload seal failed: {e}")))?;
+
+    Ok(VaultContainer::new(
+        header,
+        KeyWrap::from_sealed(&wrapped),
+        PayloadBlob::from_sealed(&sealed_payload),
+    ))
+}
+
+/// Decrypt a container's payload back to plaintext bytes using `ak`.
+///
+/// This is the low-level half of `open` (T2.2b): it validates the header,
+/// unwraps the VK with `header_hash` as AAD, and opens the payload with the
+/// same AAD. It does not parse the payload JSON or compare ids yet.
+pub fn decrypt_payload(ak: &SymKey, container: &VaultContainer) -> Result<Vec<u8>, FormatError> {
+    container.validate_header()?;
+    let header_hash = container.header_hash()?;
+    let vk = unwrap_key(ak, &container.key_wrap.to_sealed(), &header_hash)
+        .map_err(|e| FormatError::BadKeyWrap(e.to_string()))?;
+    open_sealed(&vk, &container.payload.to_sealed(), &header_hash)
+        .map_err(|e| FormatError::BadPayload(e.to_string()))
+}
+
 /// Strictly parse and validate canonical v1 container bytes.
 ///
 /// Rejects unknown fields, unknown enum variants, trailing bytes, and any
@@ -338,12 +400,13 @@ fn is_lower_hex(value: &str) -> bool {
 mod tests {
     use super::*;
     use crate::crypto::{KdfParams, DEFAULT_P, DEFAULT_T, SALT_LEN};
+    use crate::vault::{Category, Field, FieldKind, Item, Vault};
 
     fn sample_account() -> String {
         "00112233445566778899aabbccddeeff".to_string()
     }
 
-    fn sample_vault() -> String {
+    fn sample_vault_id() -> String {
         "ffeeddccbbaa99887766554433221100".to_string()
     }
 
@@ -351,8 +414,31 @@ mod tests {
         KdfParams::new(65_536, DEFAULT_T, DEFAULT_P, [0xAB; SALT_LEN])
     }
 
+    fn sample_vault_payload() -> Vault {
+        let mut vault = Vault::new(
+            sample_vault_id(),
+            sample_account(),
+            "Personal",
+            1_700_000_000,
+        );
+        let mut item = Item::new("item-1", "Example", Category::Login, 1_700_000_001);
+        item.fields = vec![
+            Field::new("f-user", FieldKind::Text, "Username", "alice"),
+            Field::new(
+                "f-pass",
+                FieldKind::Password,
+                "Password",
+                "not-a-real-secret",
+            ),
+        ];
+        item.tags = vec!["work".into()];
+        vault.items.push(item);
+        vault.updated_at = 1_700_000_001;
+        vault
+    }
+
     fn sample_header() -> ContainerHeader {
-        ContainerHeader::new(sample_account(), sample_vault(), 1, None, sample_kdf())
+        ContainerHeader::new(sample_account(), sample_vault_id(), 1, None, sample_kdf())
     }
 
     fn sample_container() -> VaultContainer {
@@ -691,7 +777,7 @@ mod tests {
     fn prev_some_round_trips() {
         let header = ContainerHeader::new(
             sample_account(),
-            sample_vault(),
+            sample_vault_id(),
             2,
             Some("cd".repeat(32)),
             sample_kdf(),
@@ -737,5 +823,185 @@ mod tests {
         // wrong nonce length rejected
         let bad = json.replace(&"08".repeat(24), &"08".repeat(23));
         assert!(serde_json::from_str::<PayloadBlob>(&bad).is_err());
+    }
+
+    #[test]
+    fn seal_produces_valid_container_and_decrypts_back_to_vault() {
+        let ak = SymKey::random().unwrap();
+        let kdf = sample_kdf();
+        let vault = sample_vault_payload();
+
+        let container = seal(&ak, &kdf, &vault, 1, None).unwrap();
+        assert_eq!(container.magic, MAGIC);
+        assert_eq!(container.format, FORMAT_VERSION);
+        assert_eq!(container.account_id, vault.account_id);
+        assert_eq!(container.vault_id, vault.id);
+        assert_eq!(container.seq, 1);
+        assert_eq!(container.prev, None);
+        assert_eq!(container.kdf, kdf);
+        assert_eq!(container.key_wrap.ciphertext.len(), 32 + 16);
+        assert_eq!(container.header(), {
+            let mut h = ContainerHeader::new(
+                vault.account_id.clone(),
+                vault.id.clone(),
+                1,
+                None,
+                kdf.clone(),
+            );
+            h.magic = MAGIC.into();
+            h.format = FORMAT_VERSION;
+            h
+        });
+
+        // Canonical serialization parses strictly back to the same container.
+        let bytes = container.to_canonical_bytes().unwrap();
+        assert_eq!(parse_container(&bytes).unwrap(), container);
+
+        // Manually verify the crypto layering: VK unwrap uses header_hash as AAD.
+        let header_hash = container.header_hash().unwrap();
+        let vk = unwrap_key(&ak, &container.key_wrap.to_sealed(), &header_hash).unwrap();
+        let plaintext = open_sealed(&vk, &container.payload.to_sealed(), &header_hash).unwrap();
+        let opened: Vault = serde_json::from_slice(&plaintext).unwrap();
+        assert_eq!(opened, vault);
+
+        // The convenience helper does the same.
+        let helper_plain = decrypt_payload(&ak, &container).unwrap();
+        assert_eq!(helper_plain, plaintext);
+        assert_eq!(
+            serde_json::from_slice::<Vault>(&helper_plain).unwrap(),
+            vault
+        );
+    }
+
+    #[test]
+    fn seal_uses_fresh_random_vk_and_nonces_each_call() {
+        let ak = SymKey::random().unwrap();
+        let kdf = sample_kdf();
+        let vault = sample_vault_payload();
+
+        let first = seal(&ak, &kdf, &vault, 1, None).unwrap();
+        let second = seal(&ak, &kdf, &vault, 1, None).unwrap();
+
+        assert_eq!(first.header_hash().unwrap(), second.header_hash().unwrap());
+        assert_ne!(first.key_wrap, second.key_wrap);
+        assert_ne!(first.payload, second.payload);
+        assert_ne!(first.key_wrap.nonce, second.key_wrap.nonce);
+        assert_ne!(first.payload.nonce, second.payload.nonce);
+        assert_ne!(
+            first.payload_hash(),
+            second.payload_hash(),
+            "fresh VK/nonce must change payload ciphertext"
+        );
+        // Both still decrypt to the same vault under the same AK.
+        assert_eq!(
+            decrypt_payload(&ak, &first).unwrap(),
+            decrypt_payload(&ak, &second).unwrap()
+        );
+    }
+
+    #[test]
+    fn seal_records_prev_payload_hash_for_next_version() {
+        let ak = SymKey::random().unwrap();
+        let kdf = sample_kdf();
+        let mut vault = sample_vault_payload();
+
+        let v1 = seal(&ak, &kdf, &vault, 1, None).unwrap();
+        let prev = v1.payload_hash_hex();
+
+        vault.items[0].title = "Example v2".into();
+        vault.updated_at += 1;
+        let v2 = seal(&ak, &kdf, &vault, 2, Some(&prev)).unwrap();
+        assert_eq!(v2.seq, 2);
+        assert_eq!(v2.prev.as_deref(), Some(prev.as_str()));
+        assert_ne!(v2.header_hash().unwrap(), v1.header_hash().unwrap());
+        assert_eq!(
+            serde_json::from_slice::<Vault>(&decrypt_payload(&ak, &v2).unwrap()).unwrap(),
+            vault
+        );
+    }
+
+    #[test]
+    fn sealed_container_rejects_wrong_ak_header_tamper_and_payload_tamper() {
+        let ak = SymKey::random().unwrap();
+        let kdf = sample_kdf();
+        let vault = sample_vault_payload();
+        let container = seal(&ak, &kdf, &vault, 1, None).unwrap();
+
+        // Wrong AK fails at VK unwrap.
+        let other_ak = SymKey::random().unwrap();
+        assert!(matches!(
+            decrypt_payload(&other_ak, &container),
+            Err(FormatError::BadKeyWrap(_))
+        ));
+
+        // Tampering any header field breaks the header_hash AAD → BadKeyWrap.
+        let mut seq_changed = container.clone();
+        seq_changed.seq += 1;
+        assert!(matches!(
+            decrypt_payload(&ak, &seq_changed),
+            Err(FormatError::BadKeyWrap(_))
+        ));
+        let mut kdf_changed = container.clone();
+        kdf_changed.kdf.m_kib += 1;
+        assert!(matches!(
+            decrypt_payload(&ak, &kdf_changed),
+            Err(FormatError::BadKeyWrap(_))
+        ));
+
+        // Tampering key_wrap ciphertext fails unwrap.
+        let mut kw_tampered = container.clone();
+        kw_tampered.key_wrap.ciphertext[0] ^= 0x01;
+        assert!(matches!(
+            decrypt_payload(&ak, &kw_tampered),
+            Err(FormatError::BadKeyWrap(_))
+        ));
+
+        // Tampering payload ciphertext fails payload open.
+        let mut payload_tampered = container.clone();
+        payload_tampered.payload.ciphertext[0] ^= 0x01;
+        assert!(matches!(
+            decrypt_payload(&ak, &payload_tampered),
+            Err(FormatError::BadPayload(_))
+        ));
+
+        // Valid container still decrypts.
+        assert!(decrypt_payload(&ak, &container).is_ok());
+    }
+
+    #[test]
+    fn seal_rejects_invalid_header_fields() {
+        let ak = SymKey::random().unwrap();
+        let kdf = sample_kdf();
+
+        let mut bad_vault_id = sample_vault_payload();
+        bad_vault_id.id = "vault-1".into();
+        assert!(matches!(
+            seal(&ak, &kdf, &bad_vault_id, 1, None),
+            Err(FormatError::InvalidLength(_))
+        ));
+
+        let mut bad_account = sample_vault_payload();
+        bad_account.account_id = "not-hex".into();
+        assert!(matches!(
+            seal(&ak, &kdf, &bad_account, 1, None),
+            Err(FormatError::InvalidLength(_))
+        ));
+
+        let vault = sample_vault_payload();
+        assert!(matches!(
+            seal(&ak, &kdf, &vault, 1, Some("short")),
+            Err(FormatError::InvalidLength(_))
+        ));
+    }
+
+    #[test]
+    fn seal_accepts_empty_vault() {
+        let ak = SymKey::random().unwrap();
+        let kdf = sample_kdf();
+        let vault = Vault::new(sample_vault_id(), sample_account(), "Empty", 42);
+        let container = seal(&ak, &kdf, &vault, 1, None).unwrap();
+        let opened: Vault =
+            serde_json::from_slice(&decrypt_payload(&ak, &container).unwrap()).unwrap();
+        assert_eq!(opened, vault);
     }
 }

@@ -120,3 +120,14 @@ magic, format, account_id, vault_id, seq, prev, kdf, key_wrap, payload
 | `sample_container` 完整规范 JSON（628 B；key_wrap nonce=`11`×24、ct=`22`×48；payload nonce=`33`×24、ct=`44`×70） | `rev = 93bba5acacbfdc0da11321e5e2f4019c357ea62f68de40c52277c582a6480bf4` |
 
 > 注：这些是假数据测试向量，不含任何真实密钥。
+
+### 2.4 封装（seal，T2.2a）
+
+`seal(ak, kdf, vault, seq, prev)`：
+
+1. 构造并校验 header（`magic/format/account_id/vault_id/prev` 编码）→ 计算 `header_hash`。
+2. 生成随机 32 B Vault Key（VK）→ `wrap_key(ak, VK, aad=header_hash)` → `key_wrap`。
+3. `Vault` 以紧凑 JSON 序列化为明文 → `seal(VK, plaintext, aad=header_hash)` → `payload`。
+4. 组装 `VaultContainer`（VK 用后清零）。
+
+每版都生成新的随机 VK 与新的随机 nonce；`prev` 传上一版 `payload_hash`（首版 `None`/`null`）。
