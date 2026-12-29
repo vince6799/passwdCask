@@ -81,7 +81,7 @@
 - **提交**：一个微任务一个 commit（可合并同一微任务的文档勾选），信息格式 `E<epic>-T<ID>: <一句动宾>`；随后 `git push origin main`。
   push 因网络失败：本地保留 commit，记录到 HANDOVER，下个微任务先尝试补推。
 - **安全红线（不可违反）**：
-  - 不把明文密码、主密码、Secret Key、解密后的 Vault 写入任何文件、日志、测试夹具（测试只用假数据）。
+  - 不把明文密码、主密码、Secret Key、派生密钥、TOTP secret/code、token、解密后的 Vault/条目字段写入任何落盘介质或日志/缓存/临时文件/前端存储/测试夹具（测试只用假数据）；落盘安全硬性要求见 `docs/PLAN.md` §7.4（默认拒绝明文落盘，显式导出例外需强提示与二次确认）。
   - `docs/TASKS.md` 的默认决策（末尾 8 条）未经用户确认不改；需要偏差时写入 HANDOVER 的「未决问题」并暂停相关微任务。
   - 不引入新依赖而未更新 `docs/DEPENDENCIES.md`。
   - 不访问真实 GitHub/WebDAV 网络做自动化测试（用 mock）；`caskdb` 只允许手动/CLI 验证时写入 `.cblob` 密文。

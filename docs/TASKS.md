@@ -11,7 +11,7 @@
 |---|---|---|
 | E0 仓库与工程基线 | ✅ 2026-12-24 | commit `73f3f37`（改名 `9f2cb25`） |
 | E1 密码学密钥体系 | ✅ 2026-12-24 | commit `a17fe05`；`docs/CRYPTO.md` |
-| E2 Vault 容器格式 v1 | 🟨 进行中（9/11） | T2.4a 完成；T2.4b 下一项 |
+| E2 Vault 容器格式 v1 | ✅ 2026-12-29 | 11/11 完成；`docs/FORMAT.md` 定稿 |
 | E3 TOTP | ✅ 2026-12-29 | 7/7 完成 |
 | E4–E12 | ⬜ | 见下表 |
 
@@ -62,7 +62,7 @@
 | T2.3a | [x] | 限制常量与 `Vault::validate()`：字段数≤200、条目≤50k、字符串长度上限、单条序列化≤100KiB | `vault.rs` + 测试 | `cargo test -p passwdcask-core vault` | 0.5h |
 | T2.3b | [x] | proptest：任意/截断/超大字节喂 `open` 不 panic（返回 Err） | `tests/format_props.rs` | `cargo test -p passwdcask-core format` | 0.75h |
 | T2.4a | [x] | 确定性夹具构造（`seal_deterministic`，`#[doc(hidden)]`）+ 生成 3 个 `.cblob` 夹具（single/multi/tombstone）并提交 | `core/tests/fixtures/*.cblob`、`tests/fixtures_gen.rs`（`--ignored` 或环境变量触发） | 夹具存在且 `git status` 干净 | 0.75h |
-| T2.4b | [ ] | golden 测试：open 夹具并对 account/vault/条目字段断言 | `tests/format_golden.rs` | `cargo test -p passwdcask-core format_golden` | 0.5h |
+| T2.4b | [x] | golden 测试：open 夹具并对 account/vault/条目字段断言 | `tests/format_golden.rs` | `cargo test -p passwdcask-core format_golden` | 0.5h |
 | T2.5a | [x] | `docs/FORMAT.md` 定稿：容器字段、AAD、hash、seq/prev、限制、错误码、Vault/Item/Field/TOTP 字段、夹具说明 | `docs/FORMAT.md` | 与实现逐条一致 | 1h |
 
 ## E3 TOTP（7 个微任务，≈8h）
@@ -106,9 +106,9 @@
 | T5.3c | [ ] | 错密码/错 Secret Key 均失败且无差异信息；退避时间判定测试（注入时钟） | `tests/session_unlock.rs` | 绿 | 0.75h |
 | T5.4a | [ ] | `VaultStore`：`save_new_version(container)`（seq+1、事务写 blob + sync_state 更新） | `store/vault_store.rs` | 写入读回可解 | 1h |
 | T5.4b | [ ] | `latest_blob` / `history`（最近 10）/ `delete_local_blob`（保留远端） | `store/vault_store.rs` | 单测 | 0.75h |
-| T5.5a | [ ] | `DeviceConfig`（TOML，`~/.config/passwdcask/config.toml`，0600）：account_id/vault_id/device_secret_key/remotes[]（MVP 每个 vault 仅允许 0..1 个 remote；列表结构预留后续主+备）；不含主密码 | `core/src/config.rs` | 序列化/权限测试 | 1.25h |
-| T5.5b | [ ] | 断言配置结构无密码字段 + keyring 凭据接口（`CredStore` trait：keyring 实现 + 测试内存实现）+ env 回退 | `config.rs`、`store/creds.rs` | 单测 | 1h |
-| T5.6a | [ ] | `create_vault(password, name) -> InitResult{account_id, secret_key, blob, kit_data}`：生成 account_id/Secret Key/KdfParams、建首版容器（seq=1）、写本地库+config | `session/init.rs` | 初始化后可用 Secret Key 重开 | 1.5h |
+| T5.5a | [ ] | `DeviceConfig`（TOML，`~/.config/passwdcask/config.toml`，0600）：仅非密字段 account_id/vault_id/remotes[]（MVP 每个 vault 仅允许 0..1 个 remote；列表结构预留后续主+备）；**不含主密码/Secret Key/任何密钥/token**（Secret Key 存 CredStore/keyring 或解锁时输入，见 PLAN §7.4） | `core/src/config.rs` | 序列化/权限测试 | 1.25h |
+| T5.5b | [ ] | 断言配置结构无密码/Secret Key/token/密钥字段 + keyring 凭据接口（`CredStore` trait：keyring 实现 + 测试内存实现）+ env 回退 | `config.rs`、`store/creds.rs` | 单测 | 1h |
+| T5.6a | [ ] | `create_vault(password, name) -> InitResult{account_id, secret_key, blob, kit_data}`：生成 account_id/Secret Key/KdfParams、建首版容器（seq=1）、写本地库+非密 config、Secret Key 存 CredStore（不写 TOML） | `session/init.rs` | 初始化后可用 Secret Key 重开 | 1.5h |
 | T5.6b | [ ] | init 校验主密码强度 + 失败清理 + 重开测试 | `tests/session_init.rs` | 绿 | 0.75h |
 
 ## E6 同步引擎（13 个微任务，≈24h）
@@ -243,7 +243,7 @@
 | T12.1d | [ ] | 验收 A4：5 次失败退避 + 未解锁内存无明文检查（进程内存扫描/代码审计） | 同上 | 全过 | 0.75h |
 | T12.2a | [ ] | cargo-fuzz targets：容器解析、otpauth 解析、CSV 导入 | `fuzz/` | 可运行 | 1h |
 | T12.2b | [ ] | fuzz 跑 10 分钟无 crash 并记录 | 记录 | 报告 | 0.75h |
-| T12.2c | [ ] | `cargo audit` + `cargo deny` + 日志审计（grep 无 secret 打印） | 记录 | 无高危 | 0.75h |
+| T12.2c | [ ] | `cargo audit` + `cargo deny` + 日志/落盘审计（grep 无 secret 打印；SQLite/配置/日志/临时目录无明文扫描） | 记录 | 无高危 | 0.75h |
 | T12.3a | [ ] | `docs/TESTPLAN.md` 四层测试清单（单测/property/e2e/手工） | docs | 覆盖全部微任务 | 0.75h |
 | T12.4a | [ ] | README/SECURITY/LIMITATIONS 定稿 + CRYPTO/FORMAT/SYNC/CLI 一致性核对 | docs | 一致 | 1h |
 | T12.5a | [ ] | `docs/BACKLOG.md`（Phase 2+ 标题级 + 前置依赖） | docs | 存在 | 0.75h |

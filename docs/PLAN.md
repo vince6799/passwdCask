@@ -59,6 +59,7 @@
 - 服务端被攻陷后主动作恶 → 客户端验证签名/公钥、透明度日志（可选）
 - 网络中间人 → 强制 TLS + 证书固定（移动端）
 - 本地设备被他人短暂使用 → 自动锁定 + 生物识别 + 内存清零
+- 本地磁盘/备份/配置/日志/临时文件/崩溃转储/WebView 存储被读取 → **默认禁止敏感数据明文落盘**（见 7.4），持久化只存 AEAD 密文与非密元数据，显式明文导出需二次确认与强提示
 - 恶意网页窃取填充 → 严格按 eTLD+1 匹配、不在 iframe 中填充、防点击劫持
 - 剪贴板嗅探 → 剪贴板自动清除、标记为"机密"类型
 - 供应链/恶意更新 → 代码签名、可复现构建、更新签名校验
@@ -260,6 +261,28 @@ trait RemoteStore {                    // 同步层唯一依赖
 - 同步：`head()` 取远端 rev → 若 > 本地 rev 则 `get` → 解密 → 与本地合并（按 item id + updated_at，冲突字段双份保留）→ `put(base_rev=...)`。
 - 升级路线：Phase 2 改 **加密 op-log**（每变更一个不可变小文件：`ops/<device>-<seq>.cblob`），天然适配 GitHub 提交历史、无需覆盖写、支持增量与多设备并发；单 blob 仅留作快照/compaction。
 - 备份/恢复：Emergency Kit + 任意一份远端密文即可恢复；Secret Key 不存远端。
+
+### 7.4 落盘数据安全（硬性要求）
+
+> 总则：**默认拒绝明文落盘**。除用户显式发起的导出（CSV / Emergency Kit）外，任何写入磁盘或持久存储的数据——本地 SQLite、配置文件、日志、临时/锁文件、缓存、崩溃转储、WebView/前端存储、测试夹具、远端/备份/历史——都不得包含：主密码、Secret Key、MUK/AK/VK/IK、条目字段/备注/附件明文、TOTP secret/code、远端 token/password、解密后的 Vault 或明文索引。落盘只允许 `.cblob` AEAD 密文 + 同步/结构所需的非密元数据。
+
+| 数据位置 | 强制要求 |
+|---|---|
+| 本地 SQLite（`store/`） | 只存 `.cblob` 密文 blob 及 `rev`/`seq`/时间戳/来源等同步元数据；禁止明文条目、备注、搜索索引；WAL/journal/temp 不得接触明文（必要时 `temp_store=MEMORY`、`secure_delete`）；数据库文件 0600、目录 0700 |
+| 配置文件 TOML（`~/.config/passwdcask/config.toml`） | 只存 `account_id`/`vault_id`/`remotes[]` 等非密字段，0600 创建；**禁止**主密码、Secret Key、任何密钥、TOTP secret、GitHub/WebDAV token/password。Secret Key 存 OS keyring/Keychain/Keystore；无 keyring 时必须用户每次输入或显式选择受限方式，不得默认写明文 |
+| 远端/同步存储 | 只上传 `.cblob` 密文；不存明文索引/明文历史；文档需说明 Git 历史、文件大小/更新时间的残留暴露（见 §7.2 与 `LIMITATIONS.md`） |
+| 日志 / 错误 / Debug / 遥测 | 任何级别（含 `--verbose`）不得打印主密码、Secret Key、派生密钥、条目字段、TOTP secret/code、token/password；`Debug` 脱敏、错误消息脱敏；崩溃转储关闭或脱敏；遥测默认关闭且不含 vault 内容；日志/错误/panic 消息不得携带明文缓冲 |
+| 临时文件 / 原子写 / 锁文件 | 临时文件只写密文；必须在私有目录（0700）内创建且 0600，写入后 fsync+rename，失败清理；禁止把明文放进 `/tmp` 或标准缓存目录；`.lock` 不写秘密内容 |
+| 前端 / WebView / IPC | `localStorage`/`sessionStorage`/`IndexedDB`/Cache/DevTools/console 不得出现条目明文、字段值或密钥；仅内存 store（zustand）且锁定时清空；禁止记录 IPC 请求/响应明文；CSP 禁外链与 eval |
+| 剪贴板 / 系统集成 | 复制敏感字段后 10s 清除（且只清自己写入的值）；不写 shell history、最近文件、通知、系统搜索索引、自动补全或云剪贴板（平台能力允许时） |
+| 显式导出例外（强制提示） | 加密导出（`.cblob`）无额外风险；**CSV 明文导出**必须 `--i-understand-plaintext-risk` + 交互二次确认 + 强警告，文件 0600 且不自动同步/缓存；**Emergency Kit** 只含 `account_id`/Secret Key/恢复步骤与警告，绝不含主密码、Vault 明文或 token，生成需显式用户操作并提示妥善保管；导出路径/文件名不得进入日志 |
+| 测试 / 夹具 / CI | 只用假数据，禁止真实密钥/密码/条目写进代码、夹具、日志或 CI 输出；测试须包含「SQLite/配置/日志/临时文件/前端存储无明文」断言（如扫描公开文本标记） |
+| 内存 / 崩溃的补充 | 虽非落盘，密钥与会话明文仍以 `secrecy`/`zeroize` 用后清零、锁定即清空；不主动写 swap/崩溃转储，并在 `LIMITATIONS.md` 说明无法完全控制的平台限制 |
+
+**执行与验收**：
+- 任何新增持久化能力（新表/新配置字段/缓存/日志/导出/临时文件）先做威胁评估并在此节登记，默认按「不得明文落盘」设计。
+- 每个持久化模块必须有「无明文落盘」测试或检查（T12.2c / T12.3a / T10.10b 等）；安全验收 A4 增补对 SQLite、配置文件、日志、临时目录、WebView 存储的扫描与代码审计。
+- 需要保存任意秘密时，优先 OS keyring/Keychain/Keystore；其次会话内存；无法满足时要求用户输入或显式选择，不得静默降级为明文文件。
 
 ## 8. 里程碑
 
