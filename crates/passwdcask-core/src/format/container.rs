@@ -4,9 +4,10 @@ use crate::crypto::aead::{open_sealed, seal as aead_seal, Sealed, NONCE_LEN};
 use crate::crypto::kdf::KdfParams;
 use crate::crypto::keys::{unwrap_key, wrap_key, SymKey};
 use crate::format::FormatError;
-use crate::vault::Vault;
+use crate::vault::{Vault, VAULT_SCHEMA_VERSION};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroize;
 
 /// Container magic string.
 pub const MAGIC: &str = "PWCK";
@@ -362,6 +363,58 @@ pub fn decrypt_payload(ak: &SymKey, container: &VaultContainer) -> Result<Vec<u8
         .map_err(|e| FormatError::BadKeyWrap(e.to_string()))?;
     open_sealed(&vk, &container.payload.to_sealed(), &header_hash)
         .map_err(|e| FormatError::BadPayload(e.to_string()))
+}
+
+/// Result of successfully opening a container with [`open`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenedContainer {
+    /// Decrypted, validated vault payload.
+    pub vault: Vault,
+    /// Container sequence number (`seq`).
+    pub seq: u64,
+    /// Previous version's `payload_hash` (hex), or `None` for the first version.
+    pub prev: Option<String>,
+    /// `payload_hash` of this container (lowercase hex, SHA-256 of payload ciphertext).
+    pub payload_hash: String,
+    /// `rev` of this container (lowercase hex, SHA-256 of the whole file bytes).
+    pub rev: String,
+}
+
+/// Strictly parse, decrypt and validate a container with account key `ak`.
+///
+/// Steps: strict canonical parse + header validation → `rev`/`header_hash` →
+/// unwrap VK with `header_hash` AAD → decrypt payload with same AAD → strict
+/// parse of the vault payload JSON → verify `schema`, `vault_id` and
+/// `account_id`. The intermediate plaintext buffer is zeroized.
+pub fn open(ak: &SymKey, bytes: &[u8]) -> Result<OpenedContainer, FormatError> {
+    let container = parse_container(bytes)?;
+    let rev = container_rev_hex(bytes);
+
+    let mut plaintext = decrypt_payload(ak, &container)?;
+    let parsed = serde_json::from_slice::<Vault>(&plaintext);
+    plaintext.zeroize();
+    let vault =
+        parsed.map_err(|e| FormatError::BadPayload(format!("invalid vault payload: {e}")))?;
+
+    if vault.schema != VAULT_SCHEMA_VERSION {
+        return Err(FormatError::BadPayload(format!(
+            "unsupported vault schema version: {}",
+            vault.schema
+        )));
+    }
+    if vault.id != container.vault_id || vault.account_id != container.account_id {
+        return Err(FormatError::BadPayload(
+            "vault id/account_id does not match container header".into(),
+        ));
+    }
+
+    Ok(OpenedContainer {
+        vault,
+        seq: container.seq,
+        prev: container.prev.clone(),
+        payload_hash: container.payload_hash_hex(),
+        rev,
+    })
 }
 
 /// Strictly parse and validate canonical v1 container bytes.
@@ -1003,5 +1056,201 @@ mod tests {
         let opened: Vault =
             serde_json::from_slice(&decrypt_payload(&ak, &container).unwrap()).unwrap();
         assert_eq!(opened, vault);
+    }
+
+    fn seal_raw(ak: &SymKey, header: ContainerHeader, payload_plaintext: &[u8]) -> VaultContainer {
+        let header_hash = header.header_hash().unwrap();
+        let vk = SymKey::random().unwrap();
+        let kw = KeyWrap::from_sealed(&wrap_key(ak, &vk, &header_hash).unwrap());
+        let payload =
+            PayloadBlob::from_sealed(&aead_seal(&vk, payload_plaintext, &header_hash).unwrap());
+        VaultContainer::new(header, kw, payload)
+    }
+
+    fn seal_header_plus_vault(
+        ak: &SymKey,
+        header: ContainerHeader,
+        vault: &Vault,
+    ) -> VaultContainer {
+        seal_raw(ak, header, &serde_json::to_vec(vault).unwrap())
+    }
+
+    #[test]
+    fn open_round_trip_returns_vault_and_metadata() {
+        let ak = SymKey::random().unwrap();
+        let kdf = sample_kdf();
+        let vault = sample_vault_payload();
+        let container = seal(&ak, &kdf, &vault, 1, None).unwrap();
+        let bytes = container.to_canonical_bytes().unwrap();
+
+        let opened = open(&ak, &bytes).unwrap();
+        assert_eq!(opened.vault, vault);
+        assert_eq!(opened.seq, 1);
+        assert_eq!(opened.prev, None);
+        assert_eq!(opened.payload_hash, container.payload_hash_hex());
+        assert_eq!(opened.rev, container_rev_hex(&bytes));
+        assert_eq!(opened.rev, container.rev_hex().unwrap());
+    }
+
+    #[test]
+    fn open_reports_prev_for_second_version() {
+        let ak = SymKey::random().unwrap();
+        let kdf = sample_kdf();
+        let vault = sample_vault_payload();
+
+        let v1 = seal(&ak, &kdf, &vault, 1, None).unwrap();
+        let opened_v1 = open(&ak, &v1.to_canonical_bytes().unwrap()).unwrap();
+        let v2 = seal(&ak, &kdf, &vault, 2, Some(&opened_v1.payload_hash)).unwrap();
+        let opened_v2 = open(&ak, &v2.to_canonical_bytes().unwrap()).unwrap();
+        assert_eq!(opened_v2.seq, 2);
+        assert_eq!(
+            opened_v2.prev.as_deref(),
+            Some(opened_v1.payload_hash.as_str())
+        );
+        assert_ne!(opened_v1.rev, opened_v2.rev);
+    }
+
+    #[test]
+    fn open_rejects_wrong_account_key() {
+        let ak = SymKey::random().unwrap();
+        let container = seal(&ak, &sample_kdf(), &sample_vault_payload(), 1, None).unwrap();
+        let bytes = container.to_canonical_bytes().unwrap();
+
+        let other = SymKey::random().unwrap();
+        assert!(matches!(
+            open(&other, &bytes),
+            Err(FormatError::BadKeyWrap(_))
+        ));
+    }
+
+    #[test]
+    fn open_rejects_header_and_ciphertext_tampering() {
+        let ak = SymKey::random().unwrap();
+        let container = seal(&ak, &sample_kdf(), &sample_vault_payload(), 1, None).unwrap();
+        let valid_bytes = container.to_canonical_bytes().unwrap();
+        assert!(open(&ak, &valid_bytes).is_ok());
+
+        // Header field mutation breaks header_hash AAD.
+        for mutate in [
+            (|c: &mut VaultContainer| c.seq += 1) as fn(&mut VaultContainer),
+            |c: &mut VaultContainer| c.account_id = "00000000000000000000000000000000".into(),
+            |c: &mut VaultContainer| c.vault_id = "00000000000000000000000000000000".into(),
+            |c: &mut VaultContainer| c.kdf.m_kib += 1,
+            |c: &mut VaultContainer| c.kdf.salt[0] ^= 0x01,
+        ] {
+            let mut mutated = container.clone();
+            mutate(&mut mutated);
+            let bytes = mutated.to_canonical_bytes().unwrap();
+            assert!(
+                matches!(open(&ak, &bytes), Err(FormatError::BadKeyWrap(_))),
+                "header tamper must fail VK unwrap"
+            );
+        }
+
+        // key_wrap ciphertext mutation fails VK unwrap.
+        let mut kw = container.clone();
+        kw.key_wrap.ciphertext[10] ^= 0x80;
+        assert!(matches!(
+            open(&ak, &kw.to_canonical_bytes().unwrap()),
+            Err(FormatError::BadKeyWrap(_))
+        ));
+
+        // payload ciphertext mutation fails payload open.
+        let mut pl = container.clone();
+        pl.payload.ciphertext[10] ^= 0x80;
+        assert!(matches!(
+            open(&ak, &pl.to_canonical_bytes().unwrap()),
+            Err(FormatError::BadPayload(_))
+        ));
+
+        // Truncated / trailing / non-canonical bytes fail parse.
+        assert!(matches!(
+            open(&ak, &valid_bytes[..valid_bytes.len() - 1]),
+            Err(FormatError::InvalidJson(_))
+        ));
+        let mut with_nl = valid_bytes.clone();
+        with_nl.push(b'\n');
+        assert!(matches!(
+            open(&ak, &with_nl),
+            Err(FormatError::InvalidJson(_))
+        ));
+
+        // Magic / format tamper.
+        let json = String::from_utf8(valid_bytes.clone()).unwrap();
+        let bad_magic = json.replace(r#""magic":"PWCK""#, r#""magic":"PCAS""#);
+        assert_eq!(open(&ak, bad_magic.as_bytes()), Err(FormatError::BadMagic));
+        let bad_format = json.replace(r#""format":1"#, r#""format":9"#);
+        assert_eq!(
+            open(&ak, bad_format.as_bytes()),
+            Err(FormatError::BadFormat(9))
+        );
+    }
+
+    #[test]
+    fn open_rejects_vault_id_and_account_mismatch() {
+        let ak = SymKey::random().unwrap();
+        let header = sample_header();
+
+        let mut wrong_vault_id = sample_vault_payload();
+        wrong_vault_id.id = "00000000000000000000000000000001".into();
+        let container = seal_header_plus_vault(&ak, header.clone(), &wrong_vault_id);
+        assert!(matches!(
+            open(&ak, &container.to_canonical_bytes().unwrap()),
+            Err(FormatError::BadPayload(_))
+        ));
+
+        let mut wrong_account = sample_vault_payload();
+        wrong_account.account_id = "00000000000000000000000000000001".into();
+        let container = seal_header_plus_vault(&ak, header, &wrong_account);
+        assert!(matches!(
+            open(&ak, &container.to_canonical_bytes().unwrap()),
+            Err(FormatError::BadPayload(_))
+        ));
+
+        // Sanity: matching ids still open.
+        let container = seal_header_plus_vault(&ak, sample_header(), &sample_vault_payload());
+        assert_eq!(
+            open(&ak, &container.to_canonical_bytes().unwrap())
+                .unwrap()
+                .vault,
+            sample_vault_payload()
+        );
+    }
+
+    #[test]
+    fn open_rejects_unsupported_schema_and_malformed_payload() {
+        let ak = SymKey::random().unwrap();
+        let kdf = sample_kdf();
+
+        let mut future_vault = sample_vault_payload();
+        future_vault.schema = VAULT_SCHEMA_VERSION + 1;
+        let container = seal(&ak, &kdf, &future_vault, 1, None).unwrap();
+        assert!(matches!(
+            open(&ak, &container.to_canonical_bytes().unwrap()),
+            Err(FormatError::BadPayload(_))
+        ));
+
+        // Payload JSON with unknown field is rejected strictly.
+        let json = String::from_utf8(serde_json::to_vec(&sample_vault_payload()).unwrap()).unwrap();
+        let with_extra = json.replace(r#""schema":1"#, r#""schema":1,"future":true"#);
+        let container = seal_raw(&ak, sample_header(), with_extra.as_bytes());
+        assert!(matches!(
+            open(&ak, &container.to_canonical_bytes().unwrap()),
+            Err(FormatError::BadPayload(_))
+        ));
+
+        // Payload that is not JSON at all.
+        let container = seal_raw(&ak, sample_header(), b"not json");
+        assert!(matches!(
+            open(&ak, &container.to_canonical_bytes().unwrap()),
+            Err(FormatError::BadPayload(_))
+        ));
+
+        // Payload JSON missing required fields.
+        let container = seal_raw(&ak, sample_header(), br#"{"id":"x"}"#);
+        assert!(matches!(
+            open(&ak, &container.to_canonical_bytes().unwrap()),
+            Err(FormatError::BadPayload(_))
+        ));
     }
 }

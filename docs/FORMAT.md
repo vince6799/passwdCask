@@ -131,3 +131,14 @@ magic, format, account_id, vault_id, seq, prev, kdf, key_wrap, payload
 4. 组装 `VaultContainer`（VK 用后清零）。
 
 每版都生成新的随机 VK 与新的随机 nonce；`prev` 传上一版 `payload_hash`（首版 `None`/`null`）。
+
+### 2.5 解封（open，T2.2b）
+
+`open(ak, bytes) -> OpenedContainer { vault, seq, prev, payload_hash, rev }`：
+
+1. 严格解析容器（规范 JSON、无未知字段、无尾随字节、header 校验）。
+2. 计算 `rev = sha256(bytes)` 与 `header_hash`。
+3. `unwrap_key(ak, key_wrap, aad=header_hash)` 得到 VK（失败 `BadKeyWrap`）。
+4. `open_sealed(VK, payload, aad=header_hash)` 解出负载明文（失败 `BadPayload`），明文缓冲用后清零。
+5. 严格解析 `Vault`（未知字段拒绝）；校验 `schema == 1`、`vault.id == vault_id`、`vault.account_id == account_id`（失败 `BadPayload`）。
+6. 返回 `OpenedContainer`：`seq`、`prev` 来自 header，`payload_hash = sha256(payload.ciphertext)`（hex），`rev = sha256(整文件字节)`（hex）。
