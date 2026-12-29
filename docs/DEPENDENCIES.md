@@ -35,10 +35,16 @@
 ## 规划中（后续 task 引入时更新）
 
 `argon2`（Argon2id）、`hkdf`、`chacha20poly1305`（XChaCha20-Poly1305）、`getrandom`、`rand`、
-`rusqlite`（bundled，SQLite 公有领域）、`dirs`、`keyring`、`tokio` / `async-trait`、`reqwest`、
+`rusqlite`（bundled，SQLite 公有领域）、`keyring`、`tokio` / `async-trait`、`reqwest`、
 `fs2`、`wiremock`（dev）、`proptest`（dev）、`rpassword`、`arboard`、`uuid`、`time`、
 `unicode-normalization`（NFC 归一主密码）、`base32`、
 `tauri` 2、`react`、`vite`、`zustand`。
+
+## 已引入（E5）
+
+| crate | 版本 | 用途 | 许可证 |
+|---|---|---|---|
+| `dirs` | 5 | 平台 config/data 目录解析（T5.1a） | MIT OR Apache-2.0 |
 
 ## 词表
 
