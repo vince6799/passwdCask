@@ -99,5 +99,5 @@ Secret Key 160-bit / 容器规范 JSON（magic `PWCK`）整包 AEAD / MVP 无设
 ## 6. 仓库与推送
 
 - 代码：`git@github.com:vince6799/passwdCask.git`（origin，分支 `main`，SSH key 可用）。
-- 数据：`git@github.com:vince6799/caskdb.git`（private，仅 `.cblob` 密文；默认路径 `vaults/<vault_id>.cblob`）。
-- 本机工作目录：`/Volumes/DATA/project/passwdcask`；本地数据仓镜像：`/Volumes/DATA/project/caskdb`。
+- 数据：远程保存方式由用户自行配置（PLAN §7.2）；`git@github.com:vince6799/caskdb.git` 仅为开发期手动冒烟示例，**不是产品默认**（若使用必须 private、仅 `.cblob` 密文、路径模板 `vaults/<vault_id>.cblob`）。
+- 本机工作目录：`/Volumes/DATA/project/passwdcask`；开发期示例数据仓镜像：`/Volumes/DATA/project/caskdb`。

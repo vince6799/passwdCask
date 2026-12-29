@@ -18,7 +18,7 @@
 ## 环境事实
 
 - 本地仓库 `/Volumes/DATA/project/passwdcask`，origin `git@github.com:vince6799/passwdCask.git`（SSH 可推，分支 main）。
-- 数据仓 `git@github.com:vince6799/caskdb.git`（private，已初始化 README + `vaults/.gitkeep`），默认 vault 路径 `vaults/<vault_id>.cblob`。
+- 开发期手动冒烟示例仓 `git@github.com:vince6799/caskdb.git`（private，只为临时联调；**不是产品默认存储**；正式远程由用户自行配置，见 PLAN §7.2）。默认路径模板 `vaults/<vault_id>.cblob`。
 - 工具：Rust 1.100.1 / cargo / clippy / rustfmt；arkcli 已登录（SSO，Agent Plan personal small）；`jq` 可用；**无** `gh` CLI；无 pnpm（用 npm 10）。
 - AFP 监控：`bash scripts/afp.sh`（≥75% 退出码 2 → 写 HANDOVER 停工）。
 
@@ -141,11 +141,11 @@
 | T7.3b | [ ] | `put` 小文件（≤1MB）：PUT 带 `sha`=base_rev（新建用 `If-None-Match`/无 sha）+ 错误映射（401/403/404/409/422/429）+ 退避重试 3 次 | `remote/github.rs` | wiremock 测试 | 1.5h |
 | T7.3c | [ ] | `put` 大文件（>1MB）：Git Data API（blob→tree→commit→PATCH ref，ref 更新前二次校验 head，冲突→Conflict） | `remote/github.rs` | wiremock 测试 | 1.5h |
 | T7.3d | [ ] | wiremock 离线测试套件：首次写、条件写冲突、大文件路径、429 重试、401 Auth、404 NotFound | `tests/remote_github.rs` | 绿（无需真实网络） | 1.5h |
-| T7.3e | [ ] | `GitHubConfig::default_preset()`（owner=vince6799, repo=caskdb, branch=main, path=`vaults/<vault_id>.cblob`）+ 单测 | `remote/github.rs` | 单测 | 0.25h |
+| T7.3e | [ ] | `GitHubConfig` 用户配置化：owner/repo/branch/path 不设内置默认（不再有 vince6799/caskdb 的 `default_preset()`）；branch 默认 `main`、path 模板 `vaults/<vault_id>.cblob`；缺 owner/repo 报错 + 单测 | `remote/github.rs` | 单测 | 0.25h |
 | T7.4a | [ ] | `WebDavStore`：PROPFIND/HEAD/GET、ETag 作 rev、错误映射 | `remote/webdav.rs` | wiremock 测试 | 1.25h |
 | T7.4b | [ ] | `put` 带 `If-Match:<etag>`（新建 `If-None-Match:*`）、MKCOL 建目录、Basic Auth、重定向与 404/412 处理 | `remote/webdav.rs` | wiremock 测试 | 1.5h |
 | T7.4c | [ ] | wiremock 测试套件：条件写/ETag 变化/404/412/MKCOL | `tests/remote_webdav.rs` | 绿 | 1h |
-| T7.5a | [ ] | 真实 GitHub `caskdb` 手动联调（可选，需用户确认写权限；脚本 `scripts/gh_smoke_check.sh` 或文档步骤，不跑 CI） | `docs/REMOTES.md` 操作步骤 | 用户确认后手测 | 0.75h |
+| T7.5a | [ ] | 真实 GitHub 手动联调（可选；用户通过环境变量/配置提供自己的私有仓库 owner/repo，不内置 `caskdb`；脚本 `scripts/gh_smoke_check.sh` 或文档步骤，不跑 CI） | `docs/REMOTES.md` 操作步骤 | 用户确认后手测 | 0.75h |
 | T7.6a | [ ] | `docs/REMOTES.md` 编写：三种后端的配置、token 权限（细粒度 contents 读写）、已知限制（git 历史） | docs | 完整可操作 | 0.5h |
 
 ## E8 CLI `passwdcask`（16 个微任务，≈20h）

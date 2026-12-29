@@ -209,32 +209,42 @@ trait RemoteStore {                    // 同步层唯一依赖
 
 统一模型：**远端存的是「加密后的 vault 文件」**，与本地数据库解耦。启动 → 拉远端密文 → 与本地密文库比对 → 更新本地 → 用户输入主密码 + Secret Key（或生物解锁）→ 内存解密 → 读条目。
 
-**候选后端**
+**长期候选的远程保存方式**
 
-| 后端 | 可行性 | 关键限制 |
-|---|---|---|
-| GitHub 私有仓库（Contents API） | 可行，适合自用 | 文件 ≤1MB 需走 Blob API；PAT 需细粒度只对单仓库；**git 历史永久保留旧密文**；rate limit；改主密码后旧密文仍在历史里 |
-| WebDAV（Nextcloud / 云盘） | 可行 | 依赖服务端支持条件写（If-Match），否则并发覆盖 |
-| 对象存储 S3/R2 / 自建 MinIO | 最推荐 | 支持版本与条件写；密文仅存桶内；配短期令牌 |
-| 本地文件夹 / NAS / U 盘 | 可行，零依赖 | 需 fs 锁或原子 rename 防并发 |
-| Google Drive / Dropbox / 百度网盘 | 可行但依赖各 SDK 与授权，移动端接入成本高；网盘客户端可能扫描/压缩文件，**必须整体加密成不可识别二进制** |
+> 原则：远程目标由用户自行配置；产品不内置任何账号、仓库或路径默认值。`caskdb` 仅作为开发期手动联调示例（见下），不是产品默认存储。
 
-**结论：可以，但把「云盘」当不可信中转，只放密文。** 需要设好的三道闸：
+| 方式 | 条件写与并发 | 认证与配置 | 优点 | 风险/限制 | 阶段建议 |
+|---|---|---|---|---|---|
+| **LocalFolder**：本机目录 / NAS 挂载 / iCloud·OneDrive·Dropbox 等「同步文件夹」 | 同目录 `.lock` 独占锁 + 锁内比对 `rev == base_rev`；tmp+fsync+rename 原子写 | 本地路径/目录权限；Unix 0700/0600 | 零服务依赖、离线优先、桌面三端通用；同步盘可复用现有客户端 | 跨设备同步文件夹没有原子 CAS，可能产生冲突副本；NFS/SMB 锁语义不一致；移动端需 app 私有目录 + 导入导出 | **MVP-0** |
+| **WebDAV**（Nextcloud / ownCloud / 其他自托管） | `ETag` + `If-Match` / `If-None-Match`（`MKCOL` 建目录） | URL + 用户名 + app password（进 keyring）；TLS | 可自托管、无厂商锁定、权限可收窄 | 各实现 ETag/条件写语义有差异，部分服务端不支持条件写需返回 `Unsupported`；自签证书与移动端配置体验一般 | **MVP-0** |
+| **Git 私有仓库**（GitHub Contents/Blob API；接口预留 GitLab/Gitea） | 小文件（≤1MB）PUT 带 `sha` 做 CAS；大文件走 Git Data API（blob→tree→commit→ref，以 base commit 作 parent 或二次校验防竞态） | 用户配置 owner/repo/branch/path；细粒度 PAT（仅 contents 读写）进 keyring；仓库必须私有 | 开发者熟悉、自带提交历史、可审计 | 1MB 分界与 API 复杂度、rate limit；Git 历史永久保留旧密文；仓库误设为公开的风险；移动端 token 体验一般 | **MVP-0（仅 GitHub 实现，用户自配）** |
+| **S3 兼容对象存储**（AWS S3 / R2 / MinIO / B2 / OSS 等） | 新版 S3 逐步支持条件写（`If-None-Match` / `If-Match`），各兼容服务差异大；需能力探测，不支持时返回 `Unsupported`；可用对象版本/生命周期辅助历史与恢复 | endpoint + bucket + access key/secret 或临时凭证；权限收窄到单桶/单前缀 | 对象语义可靠、多端/自动化友好、版本与生命周期成熟 | 配置门槛与成本概念；条件写兼容性需逐后端验证；密钥管理要求高 | Phase 2+（MVP-0 按既有默认决策「S3 不进 MVP，仅留 trait 兼容」） |
+| **消费级网盘原生 API**（Google Drive / OneDrive / Dropbox / iCloud Drive） | 条件写/修订号语义各异，跨设备冲突处理复杂 | OAuth + refresh token，各平台 SDK/应用审核/商店配置差异大 | 普通用户最熟悉、触达广 | 集成与维护成本高、移动端授权与审核复杂；客户端可能扫描/压缩文件（仍必须整体加密） | 长期（原生 API）；**MVP 推荐用「同步文件夹 + LocalFolder」替代** |
+| **passwdCask 官方/自托管服务端** | 可自设计条件写、版本、审计与共享 | 未来账号体系（OPAQUE/设备审批等） | 体验最好，可支持共享/团队/审计 | 超出 MVP 的「无服务端」范围，需单独立项与运维投入 | Phase 3+（Backlog） |
 
-1. **密钥不出设备**：远端只有 AEAD 密文；文件名也不泄漏信息（`vault-<id>.cblob`）。
-2. **防降级/篡改**：密文头里的 KDF 参数写进 AAD 并绑定版本；远端 rev 由设备签名校验（设备公钥 pin 在账户里）。
-3. **防覆盖丢数据**：写入必须带 `base_rev` 条件写 / 乐观锁；冲突不覆盖，转人工合并后产生新版本。
+**结论：把任何远程都当不可信中转，只放密文。** 需要设好的三道闸：
 
-**MVP 推荐**：`LocalFolder` + `GitHub 私有仓库` + `WebDAV` 三个提供方，S3 留接口。
+1. **密钥不出设备**：远端只有 AEAD 密文（`.cblob`）；路径默认 `vaults/<vault_id>.cblob`（`vault_id` 为随机 16B hex），不包含账户邮箱等身份信息。
+2. **防降级/篡改**：容器头 KDF 参数纳入 `header_hash`（作为 `key_wrap`/`payload` 的 AAD）；`rev=sha256(整文件字节)` 校验；`seq`/`prev` 防回退（MVP-0 无设备签名/服务端认证，见 `CRYPTO.md` §8）。
+3. **防覆盖丢数据**：写入必须带 `base_rev` 条件写 / 乐观锁；冲突不覆盖，转合并并保留冲突双份；后端不支持条件写时明确报错，不静默降级。
 
-**项目仓库已定（用户提供）**
+**横切设计原则**
+
+- **统一能力边界**：`RemoteStore`（`head`/`get`/`put(base_rev)`/`list_history`）+ `RemoteError{Conflict,NotFound,Auth,Network,RateLimited,Unsupported,Other}`。各后端把自身错误映射到该错误集合并通过同一套一致性（conformance）测试。
+- **单文件整包 vs 未来的不可变版本布局**：MVP-0 保持单 `.cblob` 整包更新；Phase 2 升级加密 op-log（`ops/<device>-<seq>.cblob`，见 7.3）；对没有可靠 CAS 的同步盘可再评估「不可变版本文件 + 按 seq 选最新」的降级布局。
+- **凭据**：`DeviceConfig` 只存非密字段（类型/路径/owner/repo/branch/endpoint 等）；token/password 一律进 OS keyring（移动端 Keychain/Keystore），env 回退需显式 flag；绝不写配置文件或日志。
+- **元数据最小化**：只存密文；需在 `LIMITATIONS.md` 说明仍暴露的信息（文件大小、更新时间、Git 历史中的旧密文、vault_id 随机文件名等）。
+- **测试**：E7 用内存 mock / wiremock 做离线一致性测试；真实网络只做手动冒烟（脚本由用户通过环境变量/配置提供自己的仓库、WebDAV 或 S3，不内置 `caskdb`，不跑 CI）。
+- **配置与 UX**：`config remote add/list/rm` + GUI 表单 + 「测试连接」；支持多条 remote 配置（`remotes[]` 预留），但「主/镜像备份/选择同步」语义与多 vault 绑定关系待确认。
+
+**项目开发仓库（仅开发期）**
 
 | 用途 | 仓库 | 说明 |
 |---|---|---|
 | 代码 | `https://github.com/vince6799/passwdCask` | 原 `vince6799/passCask`（空仓）**需在 GitHub 侧改名/新建**；默认分支 `main`；本地工作目录 `/Volumes/DATA/project/passwdcask` |
-| 数据（加密 vault） | `https://github.com/vince6799/caskdb` | **必须为私有**（API 返回 404，待用户确认私有/已建）；默认路径 `vaults/<vault_id>.cblob`，分支 `main` |
+| 数据（仅手动冒烟示例） | `https://github.com/vince6799/caskdb` | **仅开发期临时使用**，不是产品默认配置；若用于手动联调必须私有、只存 `.cblob` 密文；正式存储由用户自行配置（见上表） |
 
-> 注意：密码仓只放 `.cblob` 密文容器；**任何明文/Secret Key/主密码不得进 caskdb**。GitHub 仓默认配置写在 `GitHubConfig::default_preset()`（owner=vince6799, repo=caskdb, branch=main, path=vaults/<vault_id>.cblob）。
+> 注意：任何仓库/远端只允许写入 `.cblob` 密文容器；**任何明文/Secret Key/主密码不得写入远端或 caskdb**。`GitHubStore` 不再内置 `vince6799/caskdb` 默认值：`GitHubConfig` 的 owner/repo/branch/path 由用户配置（路径模板默认 `vaults/<vault_id>.cblob`），`caskdb` 只允许出现在手动冒烟文档的可选示例中。
 
 ### 7.3 同步算法（MVP 简化版，可升级）
 
@@ -283,7 +293,7 @@ trait RemoteStore {                    // 同步层唯一依赖
 
 ### 做
 - `passwdcask-core`（Rust）：Argon2id + Secret Key → MUK → AK → VK → IK；XChaCha20-Poly1305 加解密；vault 容器格式 v1；TOTP；密码生成器；已知向量测试
-- 同步：`RemoteStore` trait + 三个实现：`LocalFolder`、`GitHub 私有仓库（Contents/Blob API）`、`WebDAV`；带 `base_rev` 条件写与冲突拒绝
+- 同步：`RemoteStore` trait + 三个实现：`LocalFolder`、`WebDAV`、`GitHub 私有仓库（Contents/Blob API，用户自行配置 owner/repo/branch/path，不内置默认仓库）`；带 `base_rev` 条件写与冲突拒绝
 - CLI（`passwdcask`）：`init` / `unlock` / `add` / `get` / `list` / `gen` / `totp` / `sync` / `export` —— 在五端零成本可跑，也是密码学回归测试入口
 - GUI（Tauri 2 一套前端）：解锁页（主密码 + Secret Key）、条目列表/详情/搜索、复制隐藏字段（剪贴板 10s 自动清除）、密码生成、TOTP、设置里的同步后端配置与手动同步、Emergency Kit 导出
 - 平台产出：macOS(.dmg) / Windows(.msi) / Linux(.AppImage/.deb) / iOS(TestFlight) / Android(.apk)
@@ -295,7 +305,7 @@ trait RemoteStore {                    // 同步层唯一依赖
 - 账号注册体系（MVP 无服务端账号：本地生成 Secret Key + 远端点对点密文）
 
 ### MVP 验收标准
-1. 在 macOS 建 20 条条目 → 同步到 GitHub 私有仓库 → 在 Windows 和 Android 上拉下来能正确解密显示。
+1. 在 macOS 建 20 条条目 → 同步到用户自行配置的私有仓库（如自建 GitHub 私有仓库）→ 在 Windows 和 Android 上拉下来能正确解密显示。
 2. 用错误的 Secret Key 无法解密；改一个密文字节解封失败；远端被回退到旧版本时客户端能发现并提示。
 3. 断网可读写，恢复网络后增量合并，不丢条目。
 4. 主密码错误 5 次无信息泄漏；未解锁内存中无明文。
