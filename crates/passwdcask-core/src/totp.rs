@@ -1,1 +1,744 @@
-//! Placeholder module — implemented in E3 (`T3.1`–`T3.3`, see `docs/TASKS.md`).
+//! TOTP (RFC 6238) helpers: `otpauth://` URI parsing and Base32 secret decoding (E3).
+//!
+//! T3.1a implements URI parsing (`parse_otpauth_uri`) and tolerant RFC 4648
+//! Base32 decoding. Code generation arrives in T3.2a.
+
+use std::fmt;
+use thiserror::Error;
+
+/// Default TOTP code length in digits.
+pub const DEFAULT_DIGITS: u8 = 6;
+/// Default TOTP time period in seconds.
+pub const DEFAULT_PERIOD: u64 = 30;
+/// Maximum decoded TOTP secret length in bytes.
+pub const MAX_SECRET_BYTES: usize = 128;
+/// Minimum supported TOTP period in seconds.
+pub const MIN_PERIOD: u64 = 1;
+/// Maximum supported TOTP period in seconds.
+pub const MAX_PERIOD: u64 = 3600;
+/// Supported TOTP code lengths.
+pub const SUPPORTED_DIGITS: [u8; 2] = [6, 8];
+
+/// Supported HMAC algorithms for TOTP (RFC 6238).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TotpAlgorithm {
+    /// HMAC-SHA-1 (default in RFC 6238 and `otpauth://`).
+    #[default]
+    Sha1,
+    /// HMAC-SHA-256.
+    Sha256,
+    /// HMAC-SHA-512.
+    Sha512,
+}
+
+impl TotpAlgorithm {
+    /// Canonical `otpauth://` parameter spelling (`SHA1`, `SHA256`, `SHA512`).
+    pub fn as_otpauth_str(self) -> &'static str {
+        match self {
+            Self::Sha1 => "SHA1",
+            Self::Sha256 => "SHA256",
+            Self::Sha512 => "SHA512",
+        }
+    }
+
+    fn parse_otpauth(value: &str) -> Result<Self, TotpError> {
+        match value.trim().to_ascii_uppercase().as_str() {
+            "SHA1" => Ok(Self::Sha1),
+            "SHA256" => Ok(Self::Sha256),
+            "SHA512" => Ok(Self::Sha512),
+            _ => Err(TotpError::InvalidAlgorithm(value.to_string())),
+        }
+    }
+}
+
+/// TOTP configuration (secret bytes + code length + period + HMAC algorithm).
+///
+/// `Debug` redacts the secret. The secret bytes are not zeroized in this MVP
+/// (see `docs/LIMITATIONS.md`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct TotpConfig {
+    secret: Vec<u8>,
+    digits: u8,
+    period: u64,
+    algorithm: TotpAlgorithm,
+}
+
+impl fmt::Debug for TotpConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TotpConfig")
+            .field("secret", &"[REDACTED]")
+            .field("digits", &self.digits)
+            .field("period", &self.period)
+            .field("algorithm", &self.algorithm)
+            .finish()
+    }
+}
+
+impl TotpConfig {
+    /// Decoded secret bytes (do not log or persist outside the encrypted vault).
+    pub fn secret(&self) -> &[u8] {
+        &self.secret
+    }
+
+    /// Number of code digits (6 or 8).
+    pub fn digits(&self) -> u8 {
+        self.digits
+    }
+
+    /// Time step in seconds.
+    pub fn period(&self) -> u64 {
+        self.period
+    }
+
+    /// HMAC algorithm used for code generation.
+    pub fn algorithm(&self) -> TotpAlgorithm {
+        self.algorithm
+    }
+
+    fn from_parts(
+        secret: Vec<u8>,
+        digits: u8,
+        period: u64,
+        algorithm: TotpAlgorithm,
+    ) -> Result<Self, TotpError> {
+        validate_parts(&secret, digits, period)?;
+        Ok(Self {
+            secret,
+            digits,
+            period,
+            algorithm,
+        })
+    }
+}
+
+/// Parsed `otpauth://totp/...` URI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtpauthUri {
+    /// Issuer/service name. The query `issuer` parameter takes precedence over
+    /// the label prefix (`Issuer:account`).
+    pub issuer: Option<String>,
+    /// Account name (the part after `:` in the label, or the whole label).
+    pub account: String,
+    /// Parsed TOTP parameters.
+    pub config: TotpConfig,
+}
+
+/// Errors from TOTP URI parsing, Base32 decoding and config validation.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum TotpError {
+    /// The URI scheme, host, label or required parameter is structurally invalid.
+    #[error("invalid otpauth URI: {0}")]
+    InvalidUri(String),
+    /// The Base32 secret contains invalid characters/length/padding bits.
+    #[error("invalid Base32 secret: {0}")]
+    InvalidBase32(String),
+    /// A TOTP query parameter is malformed or duplicated.
+    #[error("invalid TOTP parameter: {0}")]
+    InvalidParameter(String),
+    /// The decoded secret is empty or longer than [`MAX_SECRET_BYTES`].
+    #[error("invalid TOTP secret: {0}")]
+    InvalidSecret(String),
+    /// The digit count is not 6 or 8.
+    #[error("unsupported TOTP digits: {0} (supported: 6, 8)")]
+    InvalidDigits(u8),
+    /// The period is outside [`MIN_PERIOD`]..=[`MAX_PERIOD`].
+    #[error("unsupported TOTP period: {0} seconds")]
+    InvalidPeriod(u64),
+    /// The HMAC algorithm is not SHA1, SHA256 or SHA512.
+    #[error("unsupported TOTP algorithm: {0}")]
+    InvalidAlgorithm(String),
+}
+
+fn validate_parts(secret: &[u8], digits: u8, period: u64) -> Result<(), TotpError> {
+    if secret.is_empty() {
+        return Err(TotpError::InvalidSecret("secret is empty".into()));
+    }
+    if secret.len() > MAX_SECRET_BYTES {
+        return Err(TotpError::InvalidSecret(format!(
+            "secret is {} bytes, max {MAX_SECRET_BYTES}",
+            secret.len()
+        )));
+    }
+    if !SUPPORTED_DIGITS.contains(&digits) {
+        return Err(TotpError::InvalidDigits(digits));
+    }
+    if !(MIN_PERIOD..=MAX_PERIOD).contains(&period) {
+        return Err(TotpError::InvalidPeriod(period));
+    }
+    Ok(())
+}
+
+/// Decode an RFC 4648 Base32 string into raw bytes.
+///
+/// Tolerates missing `=` padding, lowercase letters, and whitespace (spaces,
+/// tabs, newlines). Rejects non-alphabet characters, `=` not at the end,
+/// invalid data lengths (length mod 8 in 1, 3 or 6), and non-zero trailing
+/// padding bits.
+pub fn base32_decode(input: &str) -> Result<Vec<u8>, TotpError> {
+    let mut data: Vec<u8> = Vec::new();
+    let mut seen_padding = false;
+    for (index, ch) in input.chars().enumerate() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if ch == '=' {
+            seen_padding = true;
+            continue;
+        }
+        if seen_padding {
+            return Err(TotpError::InvalidBase32(format!(
+                "data character at index {index} after padding"
+            )));
+        }
+        let value = match ch.to_ascii_uppercase() {
+            'A'..='Z' => ch.to_ascii_uppercase() as u8 - b'A',
+            '2'..='7' => 26 + (ch as u8 - b'2'),
+            _ => {
+                return Err(TotpError::InvalidBase32(format!(
+                    "invalid character at index {index}"
+                )))
+            }
+        };
+        data.push(value);
+    }
+
+    match data.len() % 8 {
+        1 | 3 | 6 => {
+            return Err(TotpError::InvalidBase32(format!(
+                "invalid Base32 length {}",
+                data.len()
+            )))
+        }
+        _ => {}
+    }
+
+    let mut out = Vec::with_capacity(data.len() * 5 / 8);
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    for value in data {
+        acc = (acc << 5) | u32::from(value);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((acc >> bits) & 0xFF) as u8);
+            if bits == 0 {
+                acc = 0;
+            } else {
+                acc &= (1u32 << bits) - 1;
+            }
+        }
+    }
+    if acc != 0 {
+        return Err(TotpError::InvalidBase32(
+            "non-zero trailing padding bits".into(),
+        ));
+    }
+    Ok(out)
+}
+
+/// Parse an `otpauth://totp/...` URI.
+///
+/// Required parameter: `secret` (Base32). Optional: `issuer`, `digits` (6/8,
+/// default 6), `period` (default 30), `algorithm` (`SHA1`/`SHA256`/`SHA512`,
+/// default `SHA1`). Unknown query parameters are ignored for compatibility;
+/// duplicate known parameters are rejected. Percent-encoding is decoded in the
+/// label and query values (`+` means space in query values).
+pub fn parse_otpauth_uri(input: &str) -> Result<OtpauthUri, TotpError> {
+    let s = input.trim();
+    let rest = strip_prefix_ignore_ascii_case(s, "otpauth://")
+        .ok_or_else(|| TotpError::InvalidUri("expected otpauth:// scheme".into()))?;
+
+    let (before_query, query) = match rest.split_once('?') {
+        Some((before, query)) => (before, Some(query)),
+        None => (rest, None),
+    };
+    let (host, label_raw) = match before_query.split_once('/') {
+        Some((host, label)) => (host, label),
+        None => (before_query, ""),
+    };
+    if !host.eq_ignore_ascii_case("totp") {
+        return Err(TotpError::InvalidUri(format!(
+            "unsupported type {host:?}; expected totp"
+        )));
+    }
+    if label_raw.is_empty() {
+        return Err(TotpError::InvalidUri("missing label".into()));
+    }
+    let label_decoded = percent_decode(label_raw, false)
+        .map_err(|e| TotpError::InvalidUri(format!("invalid label encoding: {e}")))?;
+    let label = label_decoded.trim();
+    if label.is_empty() {
+        return Err(TotpError::InvalidUri("missing label".into()));
+    }
+    let (label_issuer, account) = match label.split_once(':') {
+        Some((issuer, account)) => (
+            Some(issuer.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            account.trim().to_string(),
+        ),
+        None => (None, label.to_string()),
+    };
+    if account.is_empty() {
+        return Err(TotpError::InvalidUri("missing account in label".into()));
+    }
+
+    let mut secret_param: Option<String> = None;
+    let mut issuer_param: Option<String> = None;
+    let mut digits: Option<u8> = None;
+    let mut period: Option<u64> = None;
+    let mut algorithm: Option<TotpAlgorithm> = None;
+
+    if let Some(query) = query {
+        if query.contains('#') {
+            return Err(TotpError::InvalidUri("fragments are not supported".into()));
+        }
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (key_raw, value_raw) = match pair.split_once('=') {
+                Some((key, value)) => (key, value),
+                None => (pair, ""),
+            };
+            let key = percent_decode(key_raw, true)
+                .map_err(|e| TotpError::InvalidParameter(format!("invalid key encoding: {e}")))?
+                .to_ascii_lowercase();
+            let value = percent_decode(value_raw, true).map_err(|e| {
+                TotpError::InvalidParameter(format!("{key}: invalid encoding: {e}"))
+            })?;
+
+            match key.as_str() {
+                "secret" => {
+                    if secret_param.is_some() {
+                        return Err(TotpError::InvalidParameter("duplicate secret".into()));
+                    }
+                    secret_param = Some(value);
+                }
+                "issuer" => {
+                    if issuer_param.is_some() {
+                        return Err(TotpError::InvalidParameter("duplicate issuer".into()));
+                    }
+                    issuer_param = Some(value);
+                }
+                "digits" => {
+                    if digits.is_some() {
+                        return Err(TotpError::InvalidParameter("duplicate digits".into()));
+                    }
+                    let parsed: u8 = value.trim().parse().map_err(|_| {
+                        TotpError::InvalidParameter("digits is not a valid number".into())
+                    })?;
+                    digits = Some(parsed);
+                }
+                "period" => {
+                    if period.is_some() {
+                        return Err(TotpError::InvalidParameter("duplicate period".into()));
+                    }
+                    let parsed: u64 = value.trim().parse().map_err(|_| {
+                        TotpError::InvalidParameter("period is not a valid number".into())
+                    })?;
+                    period = Some(parsed);
+                }
+                "algorithm" => {
+                    if algorithm.is_some() {
+                        return Err(TotpError::InvalidParameter("duplicate algorithm".into()));
+                    }
+                    algorithm = Some(TotpAlgorithm::parse_otpauth(&value)?);
+                }
+                _ => {
+                    // Unknown parameters are ignored for forward compatibility.
+                }
+            }
+        }
+    }
+
+    let secret_str = secret_param
+        .ok_or_else(|| TotpError::InvalidUri("missing required secret parameter".into()))?;
+    let secret = base32_decode(&secret_str)?;
+    let config = TotpConfig::from_parts(
+        secret,
+        digits.unwrap_or(DEFAULT_DIGITS),
+        period.unwrap_or(DEFAULT_PERIOD),
+        algorithm.unwrap_or_default(),
+    )?;
+
+    let issuer = issuer_param
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or(label_issuer);
+
+    Ok(OtpauthUri {
+        issuer,
+        account,
+        config,
+    })
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    input
+        .get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &input[prefix.len()..])
+}
+
+fn percent_decode(input: &str, plus_as_space: bool) -> Result<String, String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' => {
+                if i + 2 >= bytes.len() {
+                    return Err("truncated percent escape".into());
+                }
+                let hi = hex_value(bytes[i + 1])
+                    .ok_or_else(|| format!("invalid percent escape at byte {i}"))?;
+                let lo = hex_value(bytes[i + 2])
+                    .ok_or_else(|| format!("invalid percent escape at byte {i}"))?;
+                out.push((hi << 4) | lo);
+                i += 3;
+            }
+            b'+' if plus_as_space => {
+                out.push(b' ');
+                i += 1;
+            }
+            byte => {
+                out.push(byte);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).map_err(|_| "percent-decoded value is not valid UTF-8".to_string())
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RFC_SECRET: &str = "JBSWY3DPEHPK3PXP";
+
+    fn rfc_secret_bytes() -> Vec<u8> {
+        hex::decode("48656c6c6f21deadbeef").unwrap()
+    }
+
+    #[test]
+    fn base32_decode_rfc_vectors_unpadded_lowercase_and_spaces() {
+        let vectors: [(&str, &[u8]); 6] = [
+            ("MY======", b"f"),
+            ("MZXQ====", b"fo"),
+            ("MZXW6===", b"foo"),
+            ("MZXW6YQ=", b"foob"),
+            ("MZXW6YTB", b"fooba"),
+            ("MZXW6YTBOI======", b"foobar"),
+        ];
+        for (encoded, expected) in vectors {
+            assert_eq!(base32_decode(encoded).unwrap(), expected, "{encoded}");
+            // unpadded, lowercase and whitespace-tolerant variants
+            let unpadded = encoded.trim_end_matches('=');
+            assert_eq!(base32_decode(unpadded).unwrap(), expected);
+            assert_eq!(base32_decode(&unpadded.to_lowercase()).unwrap(), expected);
+            let spaced: String = unpadded
+                .chars()
+                .enumerate()
+                .map(|(i, c)| {
+                    if i % 3 == 0 {
+                        format!(" {c}")
+                    } else {
+                        c.to_string()
+                    }
+                })
+                .collect();
+            assert_eq!(base32_decode(&spaced).unwrap(), expected);
+        }
+
+        assert_eq!(base32_decode(RFC_SECRET).unwrap(), rfc_secret_bytes());
+        assert_eq!(
+            base32_decode(" jbsw y3dp ehpk 3pxp ").unwrap(),
+            rfc_secret_bytes()
+        );
+        assert_eq!(base32_decode("").unwrap(), Vec::<u8>::new());
+        // trailing padding of any length is tolerated
+        assert_eq!(base32_decode("MY=").unwrap(), b"f");
+    }
+
+    #[test]
+    fn base32_decode_rejects_invalid_input() {
+        for bad in ["1", "M", "MZ", "=MY", "MY=MY", "M!", "MZXW6YQ!"] {
+            let err = base32_decode(bad).unwrap_err();
+            assert!(matches!(err, TotpError::InvalidBase32(_)), "{bad}: {err:?}");
+        }
+        // Length mod 8 in {1,3,6} is impossible for byte data.
+        assert!(matches!(
+            base32_decode("A"),
+            Err(TotpError::InvalidBase32(_))
+        ));
+        assert!(matches!(
+            base32_decode("ABCDEFGHI"), // 9 chars mod 8 = 1
+            Err(TotpError::InvalidBase32(_))
+        ));
+    }
+
+    #[test]
+    fn parse_standard_uri_full_parameters() {
+        let uri = "otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Example&digits=6&period=30&algorithm=SHA1";
+        let parsed = parse_otpauth_uri(uri).unwrap();
+        assert_eq!(parsed.issuer.as_deref(), Some("Example"));
+        assert_eq!(parsed.account, "alice@example.com");
+        assert_eq!(parsed.config.secret(), rfc_secret_bytes().as_slice());
+        assert_eq!(parsed.config.digits(), 6);
+        assert_eq!(parsed.config.period(), 30);
+        assert_eq!(parsed.config.algorithm(), TotpAlgorithm::Sha1);
+    }
+
+    #[test]
+    fn parse_defaults_and_optional_parameters() {
+        let parsed =
+            parse_otpauth_uri(&format!("otpauth://totp/alice?secret={RFC_SECRET}")).unwrap();
+        assert_eq!(parsed.issuer, None);
+        assert_eq!(parsed.account, "alice");
+        assert_eq!(parsed.config.digits(), DEFAULT_DIGITS);
+        assert_eq!(parsed.config.period(), DEFAULT_PERIOD);
+        assert_eq!(parsed.config.algorithm(), TotpAlgorithm::Sha1);
+
+        let parsed = parse_otpauth_uri(&format!(
+            "otpauth://totp/alice?secret={RFC_SECRET}&digits=8&period=60&algorithm=sha256"
+        ))
+        .unwrap();
+        assert_eq!(parsed.config.digits(), 8);
+        assert_eq!(parsed.config.period(), 60);
+        assert_eq!(parsed.config.algorithm(), TotpAlgorithm::Sha256);
+
+        let parsed = parse_otpauth_uri(&format!(
+            "otpauth://totp/alice?secret={RFC_SECRET}&algorithm=SHA512"
+        ))
+        .unwrap();
+        assert_eq!(parsed.config.algorithm(), TotpAlgorithm::Sha512);
+        assert_eq!(TotpAlgorithm::Sha512.as_otpauth_str(), "SHA512");
+    }
+
+    #[test]
+    fn parse_percent_encoding_and_issuer_precedence() {
+        let parsed = parse_otpauth_uri(&format!(
+            "otpauth://totp/My%20Issuer:alice%40example.com?secret={RFC_SECRET}&issuer=My%20Issuer&unknown=1"
+        ))
+        .unwrap();
+        assert_eq!(parsed.issuer.as_deref(), Some("My Issuer"));
+        assert_eq!(parsed.account, "alice@example.com");
+
+        // Plus means space in query values (form-urlencoded style).
+        let parsed = parse_otpauth_uri(&format!(
+            "otpauth://totp/alice?secret={RFC_SECRET}&issuer=Acme+Inc"
+        ))
+        .unwrap();
+        assert_eq!(parsed.issuer.as_deref(), Some("Acme Inc"));
+
+        // Label issuer is used when query issuer is absent/empty.
+        let parsed = parse_otpauth_uri(&format!(
+            "otpauth://totp/LabelIssuer:alice?secret={RFC_SECRET}&issuer="
+        ))
+        .unwrap();
+        assert_eq!(parsed.issuer.as_deref(), Some("LabelIssuer"));
+
+        // Query issuer takes precedence when both are present and differ.
+        let parsed = parse_otpauth_uri(&format!(
+            "otpauth://totp/LabelIssuer:alice?secret={RFC_SECRET}&issuer=QueryIssuer"
+        ))
+        .unwrap();
+        assert_eq!(parsed.issuer.as_deref(), Some("QueryIssuer"));
+        assert_eq!(parsed.account, "alice");
+
+        // Scheme and host are matched case-insensitively.
+        let parsed =
+            parse_otpauth_uri(&format!("OTPAUTH://TOTP/alice?secret={RFC_SECRET}")).unwrap();
+        assert_eq!(parsed.account, "alice");
+
+        // Unknown parameters and empty/trailing separators are tolerated.
+        let parsed = parse_otpauth_uri(&format!(
+            "otpauth://totp/alice?secret={RFC_SECRET}&&image=https://example.invalid/a.png&"
+        ))
+        .unwrap();
+        assert_eq!(parsed.account, "alice");
+    }
+
+    #[test]
+    fn parse_tolerates_messy_secret_format() {
+        let parsed =
+            parse_otpauth_uri("otpauth://totp/alice?secret=jbsw%20y3dp%20ehpk%203pxp").unwrap();
+        assert_eq!(parsed.config.secret(), rfc_secret_bytes().as_slice());
+    }
+
+    #[test]
+    fn parse_rejects_structural_errors() {
+        let good_secret = format!("secret={RFC_SECRET}");
+
+        for (uri, needle) in [
+            ("https://totp/alice?secret=JBSWY3DPEHPK3PXP", "scheme"),
+            ("otpauth://hotp/alice?secret=JBSWY3DPEHPK3PXP", "totp"),
+            ("otpauth://totp/", "label"),
+            ("otpauth://totp/alice", "secret"),
+            ("otpauth://totp/alice?issuer=Example", "secret"),
+            (
+                "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP#frag",
+                "fragment",
+            ),
+            ("otpauth://totp/Example:?secret=JBSWY3DPEHPK3PXP", "account"),
+        ] {
+            let err = parse_otpauth_uri(uri).unwrap_err();
+            assert!(matches!(err, TotpError::InvalidUri(_)), "{uri}: {err:?}");
+            assert!(
+                err.to_string().to_ascii_lowercase().contains(needle),
+                "{uri}: {err}"
+            );
+        }
+
+        // Missing label entirely.
+        assert!(matches!(
+            parse_otpauth_uri(&format!("otpauth://totp?{good_secret}")),
+            Err(TotpError::InvalidUri(_))
+        ));
+
+        // Invalid percent escape in label.
+        assert!(matches!(
+            parse_otpauth_uri(&format!("otpauth://totp/%ZZ?{good_secret}")),
+            Err(TotpError::InvalidUri(_))
+        ));
+
+        // Percent-decoded invalid UTF-8 in label.
+        assert!(matches!(
+            parse_otpauth_uri(&format!("otpauth://totp/%FF?{good_secret}")),
+            Err(TotpError::InvalidUri(_))
+        ));
+    }
+
+    #[test]
+    fn parse_rejects_parameter_errors() {
+        // Invalid Base32 secret.
+        assert!(matches!(
+            parse_otpauth_uri("otpauth://totp/alice?secret=NOT-BASE32!"),
+            Err(TotpError::InvalidBase32(_))
+        ));
+
+        // Empty secret.
+        assert_eq!(
+            parse_otpauth_uri("otpauth://totp/alice?secret="),
+            Err(TotpError::InvalidSecret("secret is empty".into()))
+        );
+
+        // Unsupported digits.
+        assert_eq!(
+            parse_otpauth_uri(&format!(
+                "otpauth://totp/alice?secret={RFC_SECRET}&digits=7"
+            )),
+            Err(TotpError::InvalidDigits(7))
+        );
+        assert_eq!(
+            parse_otpauth_uri(&format!(
+                "otpauth://totp/alice?secret={RFC_SECRET}&digits=0"
+            )),
+            Err(TotpError::InvalidDigits(0))
+        );
+        assert!(matches!(
+            parse_otpauth_uri(&format!(
+                "otpauth://totp/alice?secret={RFC_SECRET}&digits=abc"
+            )),
+            Err(TotpError::InvalidParameter(_))
+        ));
+
+        // Unsupported periods.
+        assert_eq!(
+            parse_otpauth_uri(&format!(
+                "otpauth://totp/alice?secret={RFC_SECRET}&period=0"
+            )),
+            Err(TotpError::InvalidPeriod(0))
+        );
+        assert_eq!(
+            parse_otpauth_uri(&format!(
+                "otpauth://totp/alice?secret={RFC_SECRET}&period={}",
+                MAX_PERIOD + 1
+            )),
+            Err(TotpError::InvalidPeriod(MAX_PERIOD + 1))
+        );
+        assert!(matches!(
+            parse_otpauth_uri(&format!(
+                "otpauth://totp/alice?secret={RFC_SECRET}&period=-1"
+            )),
+            Err(TotpError::InvalidParameter(_))
+        ));
+
+        // Unsupported algorithm.
+        assert_eq!(
+            parse_otpauth_uri(&format!(
+                "otpauth://totp/alice?secret={RFC_SECRET}&algorithm=MD5"
+            )),
+            Err(TotpError::InvalidAlgorithm("MD5".into()))
+        );
+
+        // Duplicate known parameters are rejected.
+        for dup in [
+            format!("secret={RFC_SECRET}&secret={RFC_SECRET}"),
+            format!("secret={RFC_SECRET}&issuer=A&issuer=B"),
+            format!("secret={RFC_SECRET}&digits=6&digits=8"),
+            format!("secret={RFC_SECRET}&period=30&period=60"),
+            format!("secret={RFC_SECRET}&algorithm=SHA1&algorithm=SHA256"),
+        ] {
+            let uri = format!("otpauth://totp/alice?{dup}");
+            assert!(
+                matches!(parse_otpauth_uri(&uri), Err(TotpError::InvalidParameter(_))),
+                "{uri}"
+            );
+        }
+
+        // Invalid percent escape / bad UTF-8 in query values.
+        assert!(matches!(
+            parse_otpauth_uri(&format!(
+                "otpauth://totp/alice?secret={RFC_SECRET}&issuer=%ZZ"
+            )),
+            Err(TotpError::InvalidParameter(_))
+        ));
+        assert!(matches!(
+            parse_otpauth_uri(&format!(
+                "otpauth://totp/alice?secret={RFC_SECRET}&issuer=%FF"
+            )),
+            Err(TotpError::InvalidParameter(_))
+        ));
+    }
+
+    #[test]
+    fn parse_rejects_too_long_secret() {
+        // 208 base32 chars = 130 zero bytes (> MAX_SECRET_BYTES = 128).
+        let long_secret = "A".repeat(208);
+        let err =
+            parse_otpauth_uri(&format!("otpauth://totp/alice?secret={long_secret}")).unwrap_err();
+        assert!(matches!(err, TotpError::InvalidSecret(_)), "{err:?}");
+        assert!(err.to_string().contains("130"), "{err}");
+    }
+
+    #[test]
+    fn debug_redacts_totp_secret() {
+        let parsed = parse_otpauth_uri(&format!(
+            "otpauth://totp/Example:alice?secret={RFC_SECRET}&issuer=Example"
+        ))
+        .unwrap();
+        let config_dbg = format!("{:?}", parsed.config);
+        assert!(config_dbg.contains("REDACTED"), "{config_dbg}");
+        assert!(!config_dbg.contains("48656c6c6f21deadbeef"), "{config_dbg}");
+        assert!(!config_dbg.contains(RFC_SECRET), "{config_dbg}");
+        assert!(!config_dbg.contains("deadbeef"), "{config_dbg}");
+
+        let uri_dbg = format!("{parsed:?}");
+        assert!(uri_dbg.contains("REDACTED"), "{uri_dbg}");
+        assert!(!uri_dbg.contains("48656c6c6f21deadbeef"), "{uri_dbg}");
+        assert!(!uri_dbg.contains("deadbeef"), "{uri_dbg}");
+    }
+}
