@@ -7,7 +7,12 @@
 pub mod db;
 pub mod paths;
 
-pub use db::{migrate, open, open_in_memory, DbError, SCHEMA_VERSION};
+pub use db::{
+    delete_blob, get_attempts, get_blob, get_sync_state, latest_blob, migrate, open,
+    open_in_memory, prune_history, recent_blobs, record_attempt_failure, reset_attempts, save_blob,
+    set_attempts_locked_until, set_sync_state, AttemptState, BlobRecord, BlobSource, DbError,
+    SyncState, SCHEMA_VERSION,
+};
 pub use paths::{
     ensure_private_dir, ensure_private_file_permissions, write_private_file, AppPaths, PathError,
     APP_DIR_NAME, CONFIG_FILE_NAME, DATABASE_FILE_NAME,

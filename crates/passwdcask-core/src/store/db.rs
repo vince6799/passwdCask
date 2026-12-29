@@ -70,6 +70,26 @@ pub enum DbError {
     /// Database `user_version` is negative/invalid.
     #[error("invalid database schema version: {0}")]
     InvalidSchemaVersion(i64),
+    /// Integer field could not be converted (negative/out of range).
+    #[error("invalid integer for {field}: {value}")]
+    InvalidInteger {
+        /// Column/field name.
+        field: &'static str,
+        /// Stringified offending value.
+        value: String,
+    },
+    /// Integer value too large to store in SQLite INTEGER.
+    #[error("integer overflow storing {field}")]
+    IntegerOverflow {
+        /// Column/field name.
+        field: &'static str,
+    },
+    /// `blobs.source` contains an unknown value.
+    #[error("invalid blob source: {0}")]
+    InvalidBlobSource(String),
+    /// A row disappeared/corrupted during an operation.
+    #[error("corrupt database row: {0}")]
+    CorruptRow(String),
 }
 
 /// Open a file-backed database, tighten its permissions, apply pragmas and run
@@ -124,6 +144,333 @@ pub fn migrate(conn: &mut Connection) -> Result<(), DbError> {
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
         tx.commit()?;
     }
+    Ok(())
+}
+
+/// Origin of a locally cached ciphertext blob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobSource {
+    /// Created/synced locally.
+    Local,
+    /// Downloaded from a remote store.
+    Remote,
+}
+
+impl BlobSource {
+    /// Database string representation (`local` / `remote`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Remote => "remote",
+        }
+    }
+
+    fn parse_db(value: &str) -> Result<Self, DbError> {
+        match value {
+            "local" => Ok(Self::Local),
+            "remote" => Ok(Self::Remote),
+            other => Err(DbError::InvalidBlobSource(other.to_string())),
+        }
+    }
+}
+
+/// A locally cached encrypted vault container (`.cblob` bytes).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlobRecord {
+    /// Vault identifier.
+    pub vault_id: String,
+    /// Container revision (`sha256` hex of the file bytes).
+    pub rev: String,
+    /// Container sequence number.
+    pub seq: u64,
+    /// Where this blob came from.
+    pub source: BlobSource,
+    /// Creation/import time (Unix seconds).
+    pub created_at: u64,
+    /// Raw `.cblob` ciphertext bytes (never plaintext).
+    pub bytes: Vec<u8>,
+}
+
+/// Sync state for one vault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncState {
+    /// Vault identifier.
+    pub vault_id: String,
+    /// Last known remote revision, if any.
+    pub last_rev: Option<String>,
+    /// Last known remote sequence number.
+    pub last_seq: u64,
+    /// Whether there are local changes not yet pushed.
+    pub dirty: bool,
+    /// Last successful sync time (Unix seconds), if any.
+    pub last_sync_at: Option<u64>,
+}
+
+/// Failed-unlock attempt state for a scope (e.g. `"unlock"` or account id).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptState {
+    /// Scope key.
+    pub scope: String,
+    /// Consecutive failure count.
+    pub failures: u64,
+    /// Time of the last failure (Unix seconds; 0 if never).
+    pub last_failed_at: u64,
+    /// Time before which another attempt is disallowed (Unix seconds; 0 if none).
+    pub locked_until: u64,
+}
+
+fn i64_to_u64(field: &'static str, value: i64) -> Result<u64, DbError> {
+    u64::try_from(value).map_err(|_| DbError::InvalidInteger {
+        field,
+        value: value.to_string(),
+    })
+}
+
+fn u64_to_i64(field: &'static str, value: u64) -> Result<i64, DbError> {
+    i64::try_from(value).map_err(|_| DbError::IntegerOverflow { field })
+}
+
+fn row_to_blob_record(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<(String, String, i64, String, i64, Vec<u8>)> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+    ))
+}
+
+fn convert_blob_row(
+    row: (String, String, i64, String, i64, Vec<u8>),
+) -> Result<BlobRecord, DbError> {
+    let (vault_id, rev, seq, source, created_at, bytes) = row;
+    Ok(BlobRecord {
+        vault_id,
+        rev,
+        seq: i64_to_u64("blobs.seq", seq)?,
+        source: BlobSource::parse_db(&source)?,
+        created_at: i64_to_u64("blobs.created_at", created_at)?,
+        bytes,
+    })
+}
+
+/// Insert a ciphertext blob. Idempotent for an identical `(vault_id, rev)`
+/// primary key (existing row is kept via `INSERT OR IGNORE`).
+pub fn save_blob(conn: &Connection, blob: &BlobRecord) -> Result<(), DbError> {
+    if blob.seq == 0 {
+        return Err(DbError::InvalidInteger {
+            field: "blobs.seq",
+            value: "0".into(),
+        });
+    }
+    conn.execute(
+        "INSERT OR IGNORE INTO blobs (vault_id, rev, seq, source, created_at, bytes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        (
+            &blob.vault_id,
+            &blob.rev,
+            u64_to_i64("blobs.seq", blob.seq)?,
+            blob.source.as_str(),
+            u64_to_i64("blobs.created_at", blob.created_at)?,
+            &blob.bytes,
+        ),
+    )?;
+    Ok(())
+}
+
+/// Get a specific blob by `(vault_id, rev)`.
+pub fn get_blob(
+    conn: &Connection,
+    vault_id: &str,
+    rev: &str,
+) -> Result<Option<BlobRecord>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT vault_id, rev, seq, source, created_at, bytes
+         FROM blobs WHERE vault_id = ?1 AND rev = ?2",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![vault_id, rev])?;
+    match rows.next()? {
+        Some(row) => Ok(Some(convert_blob_row(row_to_blob_record(row)?)?)),
+        None => Ok(None),
+    }
+}
+
+/// Get the latest blob for `vault_id` (highest `seq`, then newest `created_at`,
+/// then lexicographically largest `rev` for determinism).
+pub fn latest_blob(conn: &Connection, vault_id: &str) -> Result<Option<BlobRecord>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT vault_id, rev, seq, source, created_at, bytes
+         FROM blobs WHERE vault_id = ?1
+         ORDER BY seq DESC, created_at DESC, rev DESC LIMIT 1",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![vault_id])?;
+    match rows.next()? {
+        Some(row) => Ok(Some(convert_blob_row(row_to_blob_record(row)?)?)),
+        None => Ok(None),
+    }
+}
+
+/// List up to `limit` recent blobs for `vault_id`, newest first
+/// (`seq DESC, created_at DESC, rev DESC`).
+pub fn recent_blobs(
+    conn: &Connection,
+    vault_id: &str,
+    limit: usize,
+) -> Result<Vec<BlobRecord>, DbError> {
+    let limit_i64 = u64_to_i64("recent_blobs.limit", limit as u64)?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT vault_id, rev, seq, source, created_at, bytes
+         FROM blobs WHERE vault_id = ?1
+         ORDER BY seq DESC, created_at DESC, rev DESC LIMIT ?2",
+    )?;
+    let raw = stmt
+        .query_map(rusqlite::params![vault_id, limit_i64], row_to_blob_record)?
+        .collect::<Result<Vec<_>, _>>()?;
+    raw.into_iter().map(convert_blob_row).collect()
+}
+
+/// Delete blobs beyond the most recent `keep` versions for `vault_id`.
+/// Returns the number of deleted rows.
+pub fn prune_history(conn: &Connection, vault_id: &str, keep: usize) -> Result<usize, DbError> {
+    let keep_i64 = u64_to_i64("prune_history.keep", keep as u64)?;
+    let deleted = conn.execute(
+        "DELETE FROM blobs WHERE vault_id = ?1 AND rev NOT IN (
+            SELECT rev FROM blobs WHERE vault_id = ?1
+            ORDER BY seq DESC, created_at DESC, rev DESC LIMIT ?2
+        )",
+        rusqlite::params![vault_id, keep_i64],
+    )?;
+    Ok(deleted)
+}
+
+/// Delete one blob by `(vault_id, rev)`. Returns `true` if a row was removed.
+/// Remote storage is unaffected (local cache only).
+pub fn delete_blob(conn: &Connection, vault_id: &str, rev: &str) -> Result<bool, DbError> {
+    let deleted = conn.execute(
+        "DELETE FROM blobs WHERE vault_id = ?1 AND rev = ?2",
+        rusqlite::params![vault_id, rev],
+    )?;
+    Ok(deleted > 0)
+}
+
+/// Get sync state for a vault.
+pub fn get_sync_state(conn: &Connection, vault_id: &str) -> Result<Option<SyncState>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT vault_id, last_rev, last_seq, dirty, last_sync_at
+         FROM sync_state WHERE vault_id = ?1",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![vault_id])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let vault_id: String = row.get(0)?;
+    let last_rev: Option<String> = row.get(1)?;
+    let last_seq: i64 = row.get(2)?;
+    let dirty: i64 = row.get(3)?;
+    let last_sync_at: Option<i64> = row.get(4)?;
+    let last_sync_at = match last_sync_at {
+        Some(value) => Some(i64_to_u64("sync_state.last_sync_at", value)?),
+        None => None,
+    };
+    Ok(Some(SyncState {
+        vault_id,
+        last_rev,
+        last_seq: i64_to_u64("sync_state.last_seq", last_seq)?,
+        dirty: dirty != 0,
+        last_sync_at,
+    }))
+}
+
+/// Insert or update sync state for a vault.
+pub fn set_sync_state(conn: &Connection, state: &SyncState) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO sync_state (vault_id, last_rev, last_seq, dirty, last_sync_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT(vault_id) DO UPDATE SET
+            last_rev = excluded.last_rev,
+            last_seq = excluded.last_seq,
+            dirty = excluded.dirty,
+            last_sync_at = excluded.last_sync_at",
+        rusqlite::params![
+            &state.vault_id,
+            &state.last_rev,
+            u64_to_i64("sync_state.last_seq", state.last_seq)?,
+            if state.dirty { 1i64 } else { 0i64 },
+            match state.last_sync_at {
+                Some(value) => Some(u64_to_i64("sync_state.last_sync_at", value)?),
+                None => None,
+            },
+        ],
+    )?;
+    Ok(())
+}
+
+/// Get attempt state for a scope, or `None` if no failures were recorded.
+pub fn get_attempts(conn: &Connection, scope: &str) -> Result<Option<AttemptState>, DbError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT scope, failures, last_failed_at, locked_until
+         FROM attempts WHERE scope = ?1",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![scope])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    let scope: String = row.get(0)?;
+    let failures: i64 = row.get(1)?;
+    let last_failed_at: i64 = row.get(2)?;
+    let locked_until: i64 = row.get(3)?;
+    Ok(Some(AttemptState {
+        scope,
+        failures: i64_to_u64("attempts.failures", failures)?,
+        last_failed_at: i64_to_u64("attempts.last_failed_at", last_failed_at)?,
+        locked_until: i64_to_u64("attempts.locked_until", locked_until)?,
+    }))
+}
+
+/// Record one failed unlock attempt for `scope` at Unix time `now`, returning
+/// the updated state. `locked_until` is preserved for the caller (T5.3b) to
+/// compute backoff.
+pub fn record_attempt_failure(
+    conn: &Connection,
+    scope: &str,
+    now: u64,
+) -> Result<AttemptState, DbError> {
+    let now_i64 = u64_to_i64("attempts.last_failed_at", now)?;
+    conn.execute(
+        "INSERT INTO attempts (scope, failures, last_failed_at, locked_until)
+         VALUES (?1, 1, ?2, 0)
+         ON CONFLICT(scope) DO UPDATE SET
+            failures = failures + 1,
+            last_failed_at = excluded.last_failed_at",
+        rusqlite::params![scope, now_i64],
+    )?;
+    get_attempts(conn, scope)?.ok_or_else(|| DbError::CorruptRow("attempts row vanished".into()))
+}
+
+/// Set the `locked_until` timestamp for a scope (creates a row if absent).
+pub fn set_attempts_locked_until(
+    conn: &Connection,
+    scope: &str,
+    locked_until: u64,
+) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO attempts (scope, failures, last_failed_at, locked_until)
+         VALUES (?1, 0, 0, ?2)
+         ON CONFLICT(scope) DO UPDATE SET locked_until = excluded.locked_until",
+        rusqlite::params![scope, u64_to_i64("attempts.locked_until", locked_until)?],
+    )?;
+    Ok(())
+}
+
+/// Clear failure/lock state for `scope`.
+pub fn reset_attempts(conn: &Connection, scope: &str) -> Result<(), DbError> {
+    conn.execute(
+        "DELETE FROM attempts WHERE scope = ?1",
+        rusqlite::params![scope],
+    )?;
     Ok(())
 }
 
@@ -349,5 +696,208 @@ mod tests {
         let err = open(&db_path).unwrap_err();
         assert!(matches!(err, DbError::Sqlite(_)), "{err:?}");
         assert!(!db_path.exists());
+    }
+
+    #[test]
+    fn blob_dao_save_get_latest_recent_prune_delete() {
+        let conn = open_in_memory().unwrap();
+        let blob = |rev: &str, seq: u64, created: u64, source, bytes: &[u8]| BlobRecord {
+            vault_id: "vault-1".into(),
+            rev: rev.into(),
+            seq,
+            source,
+            created_at: created,
+            bytes: bytes.to_vec(),
+        };
+        let b1 = blob("rev1", 1, 100, BlobSource::Local, &[0u8, 1, 2, 255]);
+        let b2 = blob("rev2", 2, 200, BlobSource::Remote, b"ciphertext-two");
+        let b3 = blob("rev3", 3, 300, BlobSource::Local, b"ciphertext-three");
+        let other = BlobRecord {
+            vault_id: "vault-2".into(),
+            rev: "other-rev".into(),
+            seq: 1,
+            source: BlobSource::Local,
+            created_at: 50,
+            bytes: b"other".to_vec(),
+        };
+        for b in [&b1, &b2, &b3, &other] {
+            save_blob(&conn, b).unwrap();
+        }
+        // Idempotent insert with same (vault_id, rev) keeps single row.
+        save_blob(&conn, &b1).unwrap();
+
+        assert_eq!(
+            get_blob(&conn, "vault-1", "rev1").unwrap(),
+            Some(b1.clone())
+        );
+        assert_eq!(get_blob(&conn, "vault-1", "missing").unwrap(), None);
+        assert_eq!(get_blob(&conn, "vault-x", "rev1").unwrap(), None);
+        assert_eq!(latest_blob(&conn, "vault-1").unwrap(), Some(b3.clone()));
+        assert_eq!(latest_blob(&conn, "vault-2").unwrap(), Some(other.clone()));
+        assert_eq!(latest_blob(&conn, "missing").unwrap(), None);
+
+        let recent = recent_blobs(&conn, "vault-1", 10).unwrap();
+        assert_eq!(recent, vec![b3.clone(), b2.clone(), b1.clone()]);
+        let recent2 = recent_blobs(&conn, "vault-1", 2).unwrap();
+        assert_eq!(recent2, vec![b3.clone(), b2.clone()]);
+        assert_eq!(recent_blobs(&conn, "vault-1", 0).unwrap(), Vec::new());
+
+        // Keep latest 2: rev1 pruned, other vault untouched.
+        assert_eq!(prune_history(&conn, "vault-1", 2).unwrap(), 1);
+        assert_eq!(get_blob(&conn, "vault-1", "rev1").unwrap(), None);
+        assert_eq!(
+            get_blob(&conn, "vault-1", "rev2").unwrap(),
+            Some(b2.clone())
+        );
+        assert_eq!(
+            get_blob(&conn, "vault-1", "rev3").unwrap(),
+            Some(b3.clone())
+        );
+        assert_eq!(
+            get_blob(&conn, "vault-2", "other-rev").unwrap(),
+            Some(other.clone())
+        );
+        assert_eq!(prune_history(&conn, "vault-1", 2).unwrap(), 0);
+
+        assert!(delete_blob(&conn, "vault-1", "rev3").unwrap());
+        assert!(!delete_blob(&conn, "vault-1", "rev3").unwrap());
+        assert_eq!(latest_blob(&conn, "vault-1").unwrap(), Some(b2.clone()));
+        assert_eq!(get_blob(&conn, "vault-1", "rev3").unwrap(), None);
+    }
+
+    #[test]
+    fn blob_dao_rejects_zero_seq_and_bad_source() {
+        let conn = open_in_memory().unwrap();
+        let bad_seq = BlobRecord {
+            vault_id: "v".into(),
+            rev: "r".into(),
+            seq: 0,
+            source: BlobSource::Local,
+            created_at: 1,
+            bytes: vec![1],
+        };
+        assert!(matches!(
+            save_blob(&conn, &bad_seq),
+            Err(DbError::InvalidInteger {
+                field: "blobs.seq",
+                ..
+            })
+        ));
+
+        conn.execute(
+            "INSERT INTO blobs (vault_id, rev, seq, source, created_at, bytes)
+             VALUES ('v', 'bad', 1, 'carrier-pigeon', 1, x'00')",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            get_blob(&conn, "v", "bad"),
+            Err(DbError::InvalidBlobSource(_))
+        ));
+        assert!(matches!(
+            recent_blobs(&conn, "v", 5),
+            Err(DbError::InvalidBlobSource(_))
+        ));
+    }
+
+    #[test]
+    fn sync_state_dao_round_trip_and_upsert() {
+        let conn = open_in_memory().unwrap();
+        assert_eq!(get_sync_state(&conn, "v1").unwrap(), None);
+
+        let initial = SyncState {
+            vault_id: "v1".into(),
+            last_rev: None,
+            last_seq: 0,
+            dirty: true,
+            last_sync_at: None,
+        };
+        set_sync_state(&conn, &initial).unwrap();
+        assert_eq!(get_sync_state(&conn, "v1").unwrap(), Some(initial));
+
+        let updated = SyncState {
+            vault_id: "v1".into(),
+            last_rev: Some("rev-abc".into()),
+            last_seq: 7,
+            dirty: false,
+            last_sync_at: Some(1_700_000_000),
+        };
+        set_sync_state(&conn, &updated).unwrap();
+        assert_eq!(get_sync_state(&conn, "v1").unwrap(), Some(updated.clone()));
+
+        let other = SyncState {
+            vault_id: "v2".into(),
+            last_rev: Some("rev-other".into()),
+            last_seq: 1,
+            dirty: false,
+            last_sync_at: Some(42),
+        };
+        set_sync_state(&conn, &other).unwrap();
+        assert_eq!(get_sync_state(&conn, "v1").unwrap(), Some(updated));
+        assert_eq!(get_sync_state(&conn, "v2").unwrap(), Some(other));
+    }
+
+    #[test]
+    fn attempts_dao_counts_locks_and_resets() {
+        let conn = open_in_memory().unwrap();
+        assert_eq!(get_attempts(&conn, "unlock").unwrap(), None);
+
+        let a1 = record_attempt_failure(&conn, "unlock", 1_000).unwrap();
+        assert_eq!(
+            a1,
+            AttemptState {
+                scope: "unlock".into(),
+                failures: 1,
+                last_failed_at: 1_000,
+                locked_until: 0,
+            }
+        );
+        let a2 = record_attempt_failure(&conn, "unlock", 1_100).unwrap();
+        assert_eq!(a2.failures, 2);
+        assert_eq!(a2.last_failed_at, 1_100);
+
+        set_attempts_locked_until(&conn, "unlock", 1_130).unwrap();
+        let a3 = get_attempts(&conn, "unlock").unwrap().unwrap();
+        assert_eq!(a3.failures, 2);
+        assert_eq!(a3.last_failed_at, 1_100);
+        assert_eq!(a3.locked_until, 1_130);
+
+        // Another failure preserves the lock timestamp until caller updates it.
+        let a4 = record_attempt_failure(&conn, "unlock", 1_110).unwrap();
+        assert_eq!(a4.failures, 3);
+        assert_eq!(a4.locked_until, 1_130);
+
+        // Separate scope is independent.
+        assert_eq!(get_attempts(&conn, "other").unwrap(), None);
+        set_attempts_locked_until(&conn, "other", 99).unwrap();
+        let other = get_attempts(&conn, "other").unwrap().unwrap();
+        assert_eq!(other.failures, 0);
+        assert_eq!(other.locked_until, 99);
+
+        reset_attempts(&conn, "unlock").unwrap();
+        assert_eq!(get_attempts(&conn, "unlock").unwrap(), None);
+        let restarted = record_attempt_failure(&conn, "unlock", 2_000).unwrap();
+        assert_eq!(restarted.failures, 1);
+        assert_eq!(restarted.locked_until, 0);
+        // Other scope still present.
+        assert!(get_attempts(&conn, "other").unwrap().is_some());
+    }
+
+    #[test]
+    fn dao_reports_corrupt_negative_values() {
+        let conn = open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO attempts (scope, failures, last_failed_at, locked_until)
+             VALUES ('neg', -1, 0, 0)",
+            [],
+        )
+        .unwrap();
+        assert!(matches!(
+            get_attempts(&conn, "neg"),
+            Err(DbError::InvalidInteger {
+                field: "attempts.failures",
+                ..
+            })
+        ));
     }
 }
