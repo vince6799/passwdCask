@@ -360,6 +360,7 @@ pub fn seal(
 /// same container bytes. **Never use this for real data**: repeated nonces under
 /// the same key destroy AEAD confidentiality. Production code must use [`seal`].
 #[doc(hidden)]
+#[allow(clippy::too_many_arguments)] // fixture-only API: explicit VK + nonces keep test vectors obvious
 pub fn seal_deterministic(
     ak: &SymKey,
     kdf: &KdfParams,
