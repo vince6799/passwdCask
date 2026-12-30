@@ -1400,7 +1400,7 @@ mod tests {
         );
         let requests = server.received_requests().await.unwrap();
         assert!(
-            requests.iter().all(|r| r.method.to_string() != "PATCH"),
+            requests.iter().all(|r| r.method.as_str() != "PATCH"),
             "must not PATCH ref after head race"
         );
     }
