@@ -48,6 +48,10 @@
 | `rusqlite`（bundled） | 0.31 | 本地 SQLite 密文库（T5.2a；内置 SQLite 源码） | MIT（crate）/ SQLite 公有领域 |
 | `toml` | 0.8 | 设备配置 `config.toml` 序列化（T5.5a） | MIT OR Apache-2.0 |
 | `keyring` | 3 | OS 密钥链凭据存储（T5.5b；平台特性 apple-native/windows-native/linux-native） | MIT OR Apache-2.0 |
+| `base64` | 0.22 | GitHub Contents API base64 编解码（T7.3a） | MIT OR Apache-2.0 |
+| `reqwest` | 0.12（blocking/json/rustls-tls） | 远端 HTTP 客户端（T7.3a/T7.4a） | MIT OR Apache-2.0 |
+| `wiremock`（dev） | 0.6 | 离线 HTTP mock 测试（T7.3/T7.4） | MIT OR Apache-2.0 |
+| `tokio`（dev） | 1（rt-multi-thread/macros） | wiremock 测试运行时（T7.3） | MIT |
 
 ## 词表
 

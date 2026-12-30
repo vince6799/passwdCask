@@ -7,6 +7,7 @@
 
 pub mod config;
 pub mod conformance;
+pub mod github;
 pub mod local_folder;
 pub mod memory;
 
@@ -14,6 +15,10 @@ pub use config::{
     GitProvider, RemoteConfig, RemoteConfigError, DEFAULT_BLOB_PATH_TEMPLATE, DEFAULT_GIT_BRANCH,
 };
 pub use conformance::{conformance_blob, run_conformance};
+pub use github::{
+    GitHubConfig, GitHubStore, DEFAULT_GITHUB_API_BASE, DEFAULT_GITHUB_BRANCH,
+    DEFAULT_GITHUB_PATH_TEMPLATE, SMALL_FILE_LIMIT,
+};
 pub use local_folder::{LocalFolderStore, LOCK_TIMEOUT, STALE_LOCK_AGE};
 pub use memory::{MemoryOp, MemoryStore};
 

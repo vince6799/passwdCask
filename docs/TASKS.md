@@ -17,7 +17,7 @@
 | E5 本地存储与会话 | ✅ 2026-12-30 | 14/14 完成（T5.6a/T5.6b 合并提交） |
 | E6 同步引擎 | ✅ 2026-12-30 | 13/13 完成 |
 | E6 同步引擎 | 🟨 进行中（1/13） | 见下表 |
-| E7 RemoteStore 实现 | 🟨 进行中（4/14） | T7.2c 完成；T7.3a 下一项 |
+| E7 RemoteStore 实现 | 🟨 进行中（5/14） | T7.3a 完成；T7.3b 下一项 |
 | E8–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -142,7 +142,7 @@
 | T7.2a | [x] | `LocalFolderStore`：路径布局 `vaults/<vault_id>.cblob`（可配根目录）、原子写 tmp+rename+fsync、head/get | `remote/local_folder.rs` | 通过 conformance | 1h |
 | T7.2b | [x] | 条件写：`.lock` 独占锁（fs2 或 O_EXCL）+ 锁内比对当前 rev==base_rev；rev=sha256(bytes)；不匹配→Conflict | `remote/local_folder.rs` | conformance 冲突用例 | 1h |
 | T7.2c | [x] | 并发测试（两线程同时 put 只有一方成功）+ 不存在→NotFound | `tests/remote_local.rs` | 绿 | 0.5h |
-| T7.3a | [ ] | `GitHubStore` 配置（owner/repo/path/branch/api_base）+ `head`/`get`（Contents API base64，rev=sha） | `remote/github.rs` | wiremock 测试 | 1.25h |
+| T7.3a | [x] | `GitHubStore` 配置（owner/repo/path/branch/api_base）+ `head`/`get`（Contents API base64，rev=sha） | `remote/github.rs` | wiremock 测试 | 1.25h |
 | T7.3b | [ ] | `put` 小文件（≤1MB）：PUT 带 `sha`=base_rev（新建用 `If-None-Match`/无 sha）+ 错误映射（401/403/404/409/422/429）+ 退避重试 3 次 | `remote/github.rs` | wiremock 测试 | 1.5h |
 | T7.3c | [ ] | `put` 大文件（>1MB）：Git Data API（blob→tree→commit→PATCH ref，ref 更新前二次校验 head，冲突→Conflict） | `remote/github.rs` | wiremock 测试 | 1.5h |
 | T7.3d | [ ] | wiremock 离线测试套件：首次写、条件写冲突、大文件路径、429 重试、401 Auth、404 NotFound | `tests/remote_github.rs` | 绿（无需真实网络） | 1.5h |
