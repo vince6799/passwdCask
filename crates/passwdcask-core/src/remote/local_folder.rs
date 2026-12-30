@@ -184,7 +184,14 @@ impl Drop for LockGuard {
 }
 
 fn acquire_lock(lock_path: &Path) -> Result<LockGuard, RemoteError> {
-    let deadline = Instant::now() + LOCK_TIMEOUT;
+    acquire_lock_with_timeout(lock_path, LOCK_TIMEOUT)
+}
+
+fn acquire_lock_with_timeout(
+    lock_path: &Path,
+    timeout: Duration,
+) -> Result<LockGuard, RemoteError> {
+    let deadline = Instant::now() + timeout;
     loop {
         let open_res = {
             #[cfg(unix)]
@@ -395,5 +402,25 @@ mod tests {
             );
         }
         assert!(LocalFolderStore::new("/tmp", "vault-1_x").is_ok());
+    }
+
+    #[test]
+    fn exclusive_lock_blocks_second_writer_until_released() {
+        let dir = TempDir(temp_root("lock"));
+        let store = LocalFolderStore::new(&dir.0, TEST_VAULT_ID).unwrap();
+        store.ensure_dir().unwrap();
+        let lock_path = store.lock_path();
+
+        // Another writer holds the lock.
+        fs::write(&lock_path, b"other").unwrap();
+        let err = acquire_lock_with_timeout(&lock_path, Duration::from_millis(30)).unwrap_err();
+        assert!(matches!(err, RemoteError::Other(_)), "{err:?}");
+        fs::remove_file(&lock_path).unwrap();
+
+        // Acquiring succeeds and Drop releases the lock file.
+        let guard = acquire_lock(&lock_path).unwrap();
+        assert!(lock_path.exists());
+        drop(guard);
+        assert!(!lock_path.exists());
     }
 }
