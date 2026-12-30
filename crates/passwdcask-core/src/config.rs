@@ -32,18 +32,7 @@ pub enum ConfigError {
     Invalid(String),
 }
 
-/// Non-secret remote endpoint descriptor.
-///
-/// T5.5a intentionally keeps this a thin placeholder (`kind` only); the
-/// concrete Local/WebDAV/Git fields are defined in T6.2a. Unknown fields are
-/// rejected (`deny_unknown_fields`) so a token/password cannot silently land in
-/// the TOML file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RemoteConfig {
-    /// Remote backend kind, e.g. `local`, `webdav`, `github`.
-    pub kind: String,
-}
+pub use crate::remote::config::RemoteConfig;
 
 /// Non-secret device configuration persisted as TOML.
 ///
@@ -88,9 +77,9 @@ impl DeviceConfig {
             )));
         }
         for remote in &self.remotes {
-            if remote.kind.trim().is_empty() {
-                return Err(ConfigError::Invalid("remote kind must not be empty".into()));
-            }
+            remote
+                .validate()
+                .map_err(|e| ConfigError::Invalid(e.to_string()))?;
         }
         Ok(())
     }
@@ -182,8 +171,8 @@ mod tests {
     #[test]
     fn roundtrip_toml_with_one_remote() {
         let mut cfg = DeviceConfig::new("acct", "vault");
-        cfg.remotes.push(RemoteConfig {
-            kind: "local".into(),
+        cfg.remotes.push(RemoteConfig::Local {
+            path: "/tmp/cask".into(),
         });
         let text = cfg.to_toml().unwrap();
         assert!(text.contains("[[remotes]]"));
@@ -209,8 +198,8 @@ mod tests {
     fn schema_contains_only_allowed_non_secret_fields() {
         // Serialized field names are exactly the non-secret allow-list.
         let mut cfg = DeviceConfig::new("a", "v");
-        cfg.remotes.push(RemoteConfig {
-            kind: "local".into(),
+        cfg.remotes.push(RemoteConfig::Local {
+            path: "/tmp/cask".into(),
         });
         let text = cfg.to_toml().unwrap();
         let lower = text.to_ascii_lowercase();
@@ -231,13 +220,14 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(keys, ["account_id", "remotes", "vault_id"]);
         let remote_table = table["remotes"].as_array().unwrap()[0].as_table().unwrap();
-        let remote_keys: Vec<_> = remote_table.keys().map(String::as_str).collect();
-        assert_eq!(remote_keys, ["kind"]);
+        let mut remote_keys: Vec<_> = remote_table.keys().map(String::as_str).collect();
+        remote_keys.sort_unstable();
+        assert_eq!(remote_keys, ["kind", "path"]);
     }
 
     #[test]
     fn rejects_more_than_one_remote() {
-        let text = "account_id = \"a\"\nvault_id = \"v\"\n\n[[remotes]]\nkind = \"local\"\n\n[[remotes]]\nkind = \"local\"\n";
+        let text = "account_id = \"a\"\nvault_id = \"v\"\n\n[[remotes]]\nkind = \"local\"\npath = \"/tmp/a\"\n\n[[remotes]]\nkind = \"local\"\npath = \"/tmp/b\"\n";
         let err = DeviceConfig::from_toml(text).unwrap_err();
         assert!(matches!(err, ConfigError::Invalid(_)), "{err:?}");
     }
@@ -254,7 +244,7 @@ mod tests {
         ));
         assert!(matches!(
             DeviceConfig::from_toml(
-                "account_id = \"a\"\nvault_id = \"v\"\n\n[[remotes]]\nkind = \"\"\n"
+                "account_id = \"a\"\nvault_id = \"v\"\n\n[[remotes]]\nkind = \"local\"\npath = \"\"\n"
             ),
             Err(ConfigError::Invalid(_))
         ));
@@ -265,8 +255,9 @@ mod tests {
         let home = TempHome::new("save");
         let paths = AppPaths::resolve(Some(&home.0)).unwrap();
         let mut cfg = DeviceConfig::new("acct", "vault");
-        cfg.remotes.push(RemoteConfig {
-            kind: "webdav".into(),
+        cfg.remotes.push(RemoteConfig::WebDav {
+            url: "https://dav.example.invalid".into(),
+            username: "alice".into(),
         });
         cfg.save_to_paths(&paths).unwrap();
 

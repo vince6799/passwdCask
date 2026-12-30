@@ -5,8 +5,12 @@
 //! passes the shared conformance suite. Remotes only ever see `.cblob`
 //! authenticated ciphertext (`docs/PLAN.md` §7.2/§7.4).
 
+pub mod config;
 pub mod memory;
 
+pub use config::{
+    GitProvider, RemoteConfig, RemoteConfigError, DEFAULT_BLOB_PATH_TEMPLATE, DEFAULT_GIT_BRANCH,
+};
 pub use memory::{MemoryOp, MemoryStore};
 
 use std::fmt;
