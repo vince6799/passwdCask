@@ -7,11 +7,14 @@
 
 pub mod config;
 pub mod conformance;
+pub mod local_folder;
 pub mod memory;
 
 pub use config::{
     GitProvider, RemoteConfig, RemoteConfigError, DEFAULT_BLOB_PATH_TEMPLATE, DEFAULT_GIT_BRANCH,
 };
+pub use conformance::{conformance_blob, run_conformance};
+pub use local_folder::{LocalFolderStore, LOCK_TIMEOUT, STALE_LOCK_AGE};
 pub use memory::{MemoryOp, MemoryStore};
 
 use std::fmt;
