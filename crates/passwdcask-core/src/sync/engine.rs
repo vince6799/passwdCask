@@ -30,6 +30,9 @@ use crate::vault::Vault;
 use rusqlite::Connection;
 use thiserror::Error;
 
+/// Maximum conditional-write conflict retries after the initial attempt.
+pub const MAX_CONFLICT_RETRIES: usize = 3;
+
 /// High-level action performed by [`sync_once`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SyncAction {
@@ -98,6 +101,12 @@ pub enum SyncError {
     /// Sequence number overflow while sealing a new version.
     #[error("sequence number overflow for vault {0}")]
     SequenceOverflow(String),
+    /// Conditional writes kept conflicting after all retries.
+    #[error("remote conflict exhausted after {retries} retries")]
+    ConflictExhausted {
+        /// Number of retries performed after the initial attempt.
+        retries: usize,
+    },
 }
 
 struct LocalState {
@@ -170,7 +179,38 @@ fn latest_out(conn: &Connection, vault_id: &str) -> Result<(Option<String>, u64)
 /// `vault` is the current decrypted local vault (must correspond to the latest
 /// local blob when one exists). `conn` is the local SQLite store. `ak`/`kdf`
 /// are the unlocked account key and KDF params for sealing new versions.
+///
+/// Conditional-write conflicts (`RemoteError::Conflict`) are retried by
+/// re-running the whole head/get/merge/put cycle up to [`MAX_CONFLICT_RETRIES`]
+/// times; if the remote keeps conflicting the call fails with
+/// [`SyncError::ConflictExhausted`]. Network/auth/rate-limit errors are
+/// returned immediately and leave local `sync_state.dirty` untouched for a
+/// later retry.
 pub fn sync_once(
+    remote: &dyn RemoteStore,
+    conn: &Connection,
+    ak: &SymKey,
+    kdf: &KdfParams,
+    vault: &Vault,
+    now: u64,
+) -> Result<SyncOutcome, SyncError> {
+    let mut retries = 0usize;
+    loop {
+        match sync_once_inner(remote, conn, ak, kdf, vault, now) {
+            Ok(outcome) => return Ok(outcome),
+            Err(SyncError::Remote(RemoteError::Conflict { .. })) => {
+                if retries < MAX_CONFLICT_RETRIES {
+                    retries += 1;
+                    continue;
+                }
+                return Err(SyncError::ConflictExhausted { retries });
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn sync_once_inner(
     remote: &dyn RemoteStore,
     conn: &Connection,
     ak: &SymKey,
@@ -664,5 +704,127 @@ mod tests {
         .unwrap();
         let err = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &vault, 100).unwrap_err();
         assert!(matches!(err, SyncError::RevMismatch { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn conflict_is_retried_re_running_the_cycle_and_then_succeeds() {
+        let conn = open_in_memory().unwrap();
+        let remote = MemoryStore::new();
+        let vault = vault_with(&["a"], 100);
+        store_local_blob(&conn, &vault, 1, None, 10);
+        set_state(&conn, None, 0, true);
+
+        // Two injected conflicts: initial attempt + 1 retry fail, 2nd retry succeeds.
+        remote.inject_error(
+            crate::remote::MemoryOp::Put,
+            RemoteError::Conflict {
+                expected: None,
+                actual: Some("other".into()),
+            },
+        );
+        remote.inject_error(
+            crate::remote::MemoryOp::Put,
+            RemoteError::Conflict {
+                expected: None,
+                actual: Some("other2".into()),
+            },
+        );
+
+        let out = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &vault, 1000).unwrap();
+        assert_eq!(out.action, SyncAction::Pushed);
+        assert_eq!(remote.head().unwrap().seq, 1);
+        assert!(!get_sync_state(&conn, VAULT_ID).unwrap().unwrap().dirty);
+    }
+
+    #[test]
+    fn conflict_after_three_retries_returns_conflict_exhausted() {
+        let conn = open_in_memory().unwrap();
+        let remote = MemoryStore::new();
+        let vault = vault_with(&["a"], 100);
+        store_local_blob(&conn, &vault, 1, None, 10);
+        set_state(&conn, None, 0, true);
+
+        for i in 0..=MAX_CONFLICT_RETRIES {
+            remote.inject_error(
+                crate::remote::MemoryOp::Put,
+                RemoteError::Conflict {
+                    expected: None,
+                    actual: Some(format!("other-{i}")),
+                },
+            );
+        }
+        let err = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &vault, 1000).unwrap_err();
+        assert!(
+            matches!(err, SyncError::ConflictExhausted { retries: 3 }),
+            "{err:?}"
+        );
+        // Local remains dirty/unsynced for a later retry.
+        let state = get_sync_state(&conn, VAULT_ID).unwrap().unwrap();
+        assert!(state.dirty);
+        assert_eq!(state.last_rev, None);
+        assert!(
+            remote.head().is_err(),
+            "no remote version should be written"
+        );
+    }
+
+    #[test]
+    fn network_failure_keeps_local_dirty_and_retry_succeeds() {
+        let conn = open_in_memory().unwrap();
+        let remote = MemoryStore::new();
+        let vault = vault_with(&["a"], 100);
+        let (bytes, rev, _) = store_local_blob(&conn, &vault, 1, None, 10);
+        set_state(&conn, None, 0, true);
+
+        remote.inject_error(
+            crate::remote::MemoryOp::Put,
+            RemoteError::Network("timeout".into()),
+        );
+        let err = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &vault, 1000).unwrap_err();
+        assert!(
+            matches!(err, SyncError::Remote(RemoteError::Network(_))),
+            "{err:?}"
+        );
+        // Local latest blob and dirty flag are retained for the next attempt.
+        let state = get_sync_state(&conn, VAULT_ID).unwrap().unwrap();
+        assert!(state.dirty);
+        assert_eq!(state.last_rev, None);
+        assert_eq!(latest_blob(&conn, VAULT_ID).unwrap().unwrap().bytes, bytes);
+
+        // Next attempt (no injected failure) pushes the retained blob.
+        let out = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &vault, 2000).unwrap();
+        assert_eq!(out.action, SyncAction::Pushed);
+        assert_eq!(remote.get().unwrap(), bytes);
+        assert_eq!(out.local_rev.as_deref(), Some(rev.as_str()));
+        assert!(!get_sync_state(&conn, VAULT_ID).unwrap().unwrap().dirty);
+    }
+
+    #[test]
+    fn repeated_sync_is_idempotent_no_changes_to_local_or_remote() {
+        let conn = open_in_memory().unwrap();
+        let remote = MemoryStore::new();
+        let vault = vault_with(&["a"], 100);
+        store_local_blob(&conn, &vault, 1, None, 10);
+        set_state(&conn, None, 0, true);
+
+        let first = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &vault, 1000).unwrap();
+        assert_eq!(first.action, SyncAction::Pushed);
+        let remote_head = remote.head().unwrap();
+        let history_len = remote.list_history().unwrap().len();
+        let local_count = recent_blobs(&conn, VAULT_ID, 10).unwrap().len();
+        let state = get_sync_state(&conn, VAULT_ID).unwrap().unwrap();
+
+        for now in [2000, 3000, 4000] {
+            let out = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &vault, now).unwrap();
+            assert_eq!(out.action, SyncAction::Noop);
+            assert_eq!(out.vault, vault);
+        }
+        assert_eq!(remote.head().unwrap(), remote_head);
+        assert_eq!(remote.list_history().unwrap().len(), history_len);
+        assert_eq!(
+            recent_blobs(&conn, VAULT_ID, 10).unwrap().len(),
+            local_count
+        );
+        assert_eq!(get_sync_state(&conn, VAULT_ID).unwrap().unwrap(), state);
     }
 }
