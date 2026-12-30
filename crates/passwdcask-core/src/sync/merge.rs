@@ -222,6 +222,18 @@ pub fn merge_vaults(local: &Vault, remote: &Vault, _now: u64) -> MergeOutcome {
 
     let mut vault = local.clone();
     vault.items = items;
+    // Choose the vault-level name deterministically (newer metadata wins; ties
+    // are broken lexicographically) so swapping sides yields the same vault.
+    let pick_local_name = match local.updated_at.cmp(&remote.updated_at) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => local.name >= remote.name,
+    };
+    vault.name = if pick_local_name {
+        local.name.clone()
+    } else {
+        remote.name.clone()
+    };
     vault.created_at = local.created_at.min(remote.created_at);
     vault.updated_at = local.updated_at.max(remote.updated_at).max(
         vault

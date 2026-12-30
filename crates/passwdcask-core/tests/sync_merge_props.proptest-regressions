@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 37ff917f3f73fda6303dfa03024c33dc02058e77da8e5873356636f0cad62f21 # shrinks to local = Vault { schema: 1, id: "ffeeddccbbaa99887766554433221100", account_id: "00112233445566778899aabbccddeeff", name: "Vault A", items: [Item { id: "item-0", title: "Alpha", category: Login, fields: [Field { id: "f-value", kind: Text, label: "Value", value: "x" }], tags: [], favorite: false, notes: "", created_at: 0, updated_at: 0, deleted_at: None, conflict_of: None, conflict: false }], created_at: 0, updated_at: 0 }, remote = Vault { schema: 1, id: "ffeeddccbbaa99887766554433221100", account_id: "00112233445566778899aabbccddeeff", name: "Vault A", items: [], created_at: 0, updated_at: 0 }, now = 0
