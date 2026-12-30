@@ -15,7 +15,7 @@
 | E3 TOTP | ✅ 2026-12-29 | 7/7 完成 |
 | E4 密码生成器 | ✅ 2026-12-30 | 8/8 完成（T4.2c 与 T4.3a 合并于 `a2ade0b`） |
 | E5 本地存储与会话 | ✅ 2026-12-30 | 14/14 完成（T5.6a/T5.6b 合并提交） |
-| E6 同步引擎 | 🟨 进行中（5/13） | T6.3a 完成；T6.3b 下一项 |
+| E6 同步引擎 | 🟨 进行中（6/13） | T6.3b 完成；T6.3c 下一项 |
 | E6 同步引擎 | 🟨 进行中（1/13） | 见下表 |
 | E7–E12 | ⬜ | 见下表 |
 
@@ -124,7 +124,7 @@
 | T6.2a | [x] | `RemoteConfig`（Local/WebDAV/Git 非密字段；Git 通用配置预留 `provider`=GitHub/GitLab/Gitea + `api_base` + owner/repo/branch/path，MVP 仅 GitHub 可用，其余 `Unsupported`）+ keyring/env 凭据解析（`PASSWDCASK_GITHUB_TOKEN`、`PASSWDCASK_WEBDAV_PASSWORD`） | `remote/config.rs`、`store/creds.rs` | 单测 | 1.25h |
 | T6.2b | [x] | 配置序列化不含 token/password/不内置默认仓库（无 `vince6799/caskdb`）断言测试 + env 回退测试 + 非 GitHub provider 返回 `Unsupported` | `tests/remote_config.rs` | 绿 | 0.5h |
 | T6.3a | [x] | `merge` 骨架：按 item id；`updated_at` 新者胜；±5min 内双改 → 冲突；tombstone(`deleted_at`) 优先；结果确定性排序 | `core/src/sync/merge.rs`（sync 改目录） | `cargo test -p passwdcask-core sync` | 1.5h |
-| T6.3b | [ ] | `MergeReport{added,updated,deleted,conflicts}` + 冲突条目字段双份保留（`conflict_of`/`conflict` 字段标记） | `sync/merge.rs` | 单测 | 1.25h |
+| T6.3b | [x] | `MergeReport{added,updated,deleted,conflicts}` + 冲突条目字段双份保留（`conflict_of`/`conflict` 字段标记） | `sync/merge.rs` | 单测 | 1.25h |
 | T6.3c | [ ] | proptest：交换 local/remote 结果等价（除冲突标记顺序）、不丢条目 | `tests/sync_merge_props.rs` | 绿 | 1h |
 | T6.4a | [ ] | `sync_once` 主流程：head→本地 last_rev 相同则 no-op→远端 seq < 本地 max→`RollbackDetected`→get+校验 rev→open→merge→变更则 seq+1/prev=上版 payload_hash seal→put(base_rev=head.rev)→更新本地/sync_state | `core/src/sync/engine.rs` | mock 场景测试 | 1.5h |
 | T6.4b | [ ] | 409/Conflict 重拉重试 ≤3 次后 `ConflictExhausted`；网络失败保留本地待同步；幂等重复 sync 无变更 | `sync/engine.rs` | mock 测试 | 1.25h |

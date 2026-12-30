@@ -5,6 +5,6 @@
 
 pub mod merge;
 
-pub use merge::{merge_vaults, MergeConflict, MergeOutcome, CONFLICT_WINDOW_SECS};
+pub use merge::{merge_vaults, MergeConflict, MergeOutcome, MergeReport, CONFLICT_WINDOW_SECS};
 
 // Implemented in T6.3b–T6.6a.

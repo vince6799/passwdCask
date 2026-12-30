@@ -14,6 +14,8 @@
 
 use crate::vault::{Item, Vault};
 use serde_json::to_string;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 /// Two modifications within this window (seconds) on both sides are a conflict.
 pub const CONFLICT_WINDOW_SECS: u64 = 300;
@@ -29,13 +31,34 @@ pub struct MergeConflict {
     pub remote: Item,
 }
 
+/// Summary of changes relative to the local vault plus conflict details.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MergeReport {
+    /// Item ids present only on the remote side.
+    pub added: Vec<String>,
+    /// Item ids whose merged version differs from the local version.
+    pub updated: Vec<String>,
+    /// Item ids newly tombstoned by the remote side.
+    pub deleted: Vec<String>,
+    /// Conflicts detected (sorted by `item_id`); full variants are kept in
+    /// memory only and must not be serialized to logs/CLI JSON.
+    pub conflicts: Vec<MergeConflict>,
+}
+
+impl MergeReport {
+    /// Item ids involved in conflicts, in report order.
+    pub fn conflict_ids(&self) -> Vec<String> {
+        self.conflicts.iter().map(|c| c.item_id.clone()).collect()
+    }
+}
+
 /// Outcome of [`merge_vaults`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MergeOutcome {
-    /// Merged vault (items sorted by id).
+    /// Merged vault (items sorted by id, including conflict copies).
     pub vault: Vault,
-    /// Conflicts detected, sorted by `item_id`.
-    pub conflicts: Vec<MergeConflict>,
+    /// Change summary and conflict details.
+    pub report: MergeReport,
 }
 
 /// Content equality ignoring `updated_at` (so identical edits don't conflict).
@@ -115,9 +138,37 @@ fn merge_two(local: &Item, remote: &Item) -> (Item, bool) {
     (chosen, within_window)
 }
 
+/// Build a deterministic conflict-copy id that does not depend on which side
+/// is local vs remote.
+fn conflict_copy_id(item_id: &str, a: &Item, b: &Item) -> String {
+    let ja = to_string(a).unwrap_or_default();
+    let jb = to_string(b).unwrap_or_default();
+    let (first, second) = if ja <= jb { (ja, jb) } else { (jb, ja) };
+    let mut hasher = Sha256::new();
+    hasher.update(item_id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(first.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(second.as_bytes());
+    let digest = hex::encode(hasher.finalize());
+    format!("conflict-{}", &digest[..16])
+}
+
+/// Create the preserved conflict copy of `losing`, marked with
+/// `conflict = true` and `conflict_of = original item id`.
+fn conflict_copy(item_id: &str, a: &Item, b: &Item, losing: &Item) -> Item {
+    let mut copy = losing.clone();
+    copy.id = conflict_copy_id(item_id, a, b);
+    copy.conflict = true;
+    copy.conflict_of = Some(item_id.to_string());
+    copy
+}
+
 /// Merge `local` and `remote` vaults according to the documented rules.
 ///
-/// `_now` is reserved for conflict-copy timestamps added in T6.3b.
+/// Conflicting live items are both preserved: the winning variant stays under
+/// the original id and the losing variant is added as a copy with
+/// `conflict = true` and `conflict_of = Some(original id)`.
 pub fn merge_vaults(local: &Vault, remote: &Vault, _now: u64) -> MergeOutcome {
     let mut items: Vec<Item> = Vec::new();
     let mut conflicts: Vec<MergeConflict> = Vec::new();
@@ -138,6 +189,8 @@ pub fn merge_vaults(local: &Vault, remote: &Vault, _now: u64) -> MergeOutcome {
                         local: l.clone(),
                         remote: r.clone(),
                     });
+                    let loser = if chosen == *l { r } else { l };
+                    items.push(conflict_copy(&l.id, l, r, loser));
                 }
                 items.push(chosen);
                 i += 1;
@@ -178,7 +231,37 @@ pub fn merge_vaults(local: &Vault, remote: &Vault, _now: u64) -> MergeOutcome {
             .max()
             .unwrap_or(0),
     );
-    MergeOutcome { vault, conflicts }
+
+    // Classify changes relative to the local vault.
+    let local_by_id: HashMap<&str, &Item> =
+        local.items.iter().map(|it| (it.id.as_str(), it)).collect();
+    let mut report = MergeReport {
+        conflicts,
+        ..MergeReport::default()
+    };
+    for merged in &vault.items {
+        // Conflict copies are reported via `conflicts`, not as additions.
+        if merged.conflict {
+            continue;
+        }
+        match local_by_id.get(merged.id.as_str()) {
+            None => report.added.push(merged.id.clone()),
+            Some(local_item) => {
+                if *local_item != merged {
+                    if merged.deleted_at.is_some() && local_item.deleted_at.is_none() {
+                        report.deleted.push(merged.id.clone());
+                    } else {
+                        report.updated.push(merged.id.clone());
+                    }
+                }
+            }
+        }
+    }
+    report.added.sort();
+    report.updated.sort();
+    report.deleted.sort();
+
+    MergeOutcome { vault, report }
 }
 
 #[cfg(test)]
@@ -223,7 +306,7 @@ mod tests {
         let out = merge_vaults(&local, &remote, 999);
         let ids: Vec<_> = out.vault.items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "b", "c"]);
-        assert!(out.conflicts.is_empty());
+        assert!(out.report.conflicts.is_empty());
         assert_eq!(out.vault.created_at, 1_000);
         assert_eq!(out.vault.updated_at, 200);
     }
@@ -233,7 +316,7 @@ mod tests {
         let local = vault_with(vec![item("k", "Local", 1_000)], 1_000);
         let remote = vault_with(vec![item("k", "Remote", 2_000)], 2_000);
         let out = merge_vaults(&local, &remote, 5_000);
-        assert!(out.conflicts.is_empty());
+        assert!(out.report.conflicts.is_empty());
         assert_eq!(out.vault.items[0].title, "Remote");
 
         let swapped = merge_vaults(&remote, &local, 5_000);
@@ -245,25 +328,29 @@ mod tests {
         let local = vault_with(vec![item("k", "Local", 1_000)], 1_000);
         let remote = vault_with(vec![item("k", "Remote", 1_250)], 1_250); // 250s < 300
         let out = merge_vaults(&local, &remote, 9_999);
-        assert_eq!(out.conflicts.len(), 1);
-        assert_eq!(out.conflicts[0].item_id, "k");
-        assert_eq!(out.vault.items[0].title, "Remote");
+        assert_eq!(out.report.conflicts.len(), 1);
+        assert_eq!(out.report.conflicts[0].item_id, "k");
+        let primary = out.vault.items.iter().find(|i| i.id == "k").unwrap();
+        assert_eq!(primary.title, "Remote");
 
         let swapped = merge_vaults(&remote, &local, 9_999);
         assert_eq!(swapped.vault, out.vault);
-        assert_eq!(swapped.conflicts.len(), 1);
-        assert_eq!(swapped.conflicts[0].item_id, "k");
-        assert_eq!(swapped.conflicts[0].local.title, "Remote");
-        assert_eq!(swapped.conflicts[0].remote.title, "Local");
+        assert_eq!(swapped.report.conflicts.len(), 1);
+        assert_eq!(swapped.report.conflicts[0].item_id, "k");
+        assert_eq!(swapped.report.conflicts[0].local.title, "Remote");
+        assert_eq!(swapped.report.conflicts[0].remote.title, "Local");
     }
 
     #[test]
     fn boundary_at_exactly_300s_is_conflict_and_301s_is_not() {
         let local = vault_with(vec![item("k", "Local", 1_000)], 1_000);
         let edge = vault_with(vec![item("k", "Remote", 1_300)], 1_300);
-        assert_eq!(merge_vaults(&local, &edge, 0).conflicts.len(), 1);
+        assert_eq!(merge_vaults(&local, &edge, 0).report.conflicts.len(), 1);
         let outside = vault_with(vec![item("k", "Remote", 1_301)], 1_301);
-        assert!(merge_vaults(&local, &outside, 0).conflicts.is_empty());
+        assert!(merge_vaults(&local, &outside, 0)
+            .report
+            .conflicts
+            .is_empty());
     }
 
     #[test]
@@ -275,7 +362,7 @@ mod tests {
         let local = vault_with(vec![l], 1_000);
         let remote = vault_with(vec![r], 1_100);
         let out = merge_vaults(&local, &remote, 0);
-        assert!(out.conflicts.is_empty());
+        assert!(out.report.conflicts.is_empty());
         assert_eq!(out.vault.items[0].updated_at, 1_100);
     }
 
@@ -286,8 +373,8 @@ mod tests {
         let a = merge_vaults(&local, &remote, 0);
         let b = merge_vaults(&remote, &local, 0);
         assert_eq!(a.vault, b.vault);
-        assert_eq!(a.conflicts.len(), 1);
-        assert_eq!(b.conflicts.len(), 1);
+        assert_eq!(a.report.conflicts.len(), 1);
+        assert_eq!(b.report.conflicts.len(), 1);
     }
 
     #[test]
@@ -305,7 +392,7 @@ mod tests {
             ),
         ] {
             let out = merge_vaults(&l, &r, 0);
-            assert!(out.conflicts.is_empty());
+            assert!(out.report.conflicts.is_empty());
             assert!(out.vault.items[0].is_deleted());
             assert_eq!(out.vault.items[0].deleted_at, Some(1_000));
         }
@@ -328,7 +415,81 @@ mod tests {
         let local = vault_with(vec![item("z", "Lz", 1_000), item("a", "La", 1_000)], 1_000);
         let remote = vault_with(vec![item("a", "Ra", 1_050), item("z", "Rz", 1_050)], 1_050);
         let out = merge_vaults(&local, &remote, 0);
-        let ids: Vec<_> = out.conflicts.iter().map(|c| c.item_id.as_str()).collect();
+        let ids: Vec<_> = out
+            .report
+            .conflicts
+            .iter()
+            .map(|c| c.item_id.as_str())
+            .collect();
         assert_eq!(ids, vec!["a", "z"]);
+    }
+
+    #[test]
+    fn conflict_preserves_losing_variant_as_marked_copy() {
+        let local = vault_with(vec![item("k", "Local", 1_000)], 1_000);
+        let remote = vault_with(vec![item("k", "Remote", 1_250)], 1_250);
+        let out = merge_vaults(&local, &remote, 9_999);
+        // Original id keeps the winner, conflict copy preserves the loser.
+        assert_eq!(out.vault.items.len(), 2);
+        let primary = out.vault.items.iter().find(|i| i.id == "k").unwrap();
+        assert_eq!(primary.title, "Remote");
+        assert!(!primary.conflict);
+        let copy = out.vault.items.iter().find(|i| i.conflict).unwrap();
+        assert_eq!(copy.title, "Local");
+        assert_eq!(copy.conflict_of.as_deref(), Some("k"));
+        assert!(copy.id.starts_with("conflict-"));
+        assert_eq!(copy.fields, local.items[0].fields);
+        assert!(copy.id.len() <= crate::vault::MAX_ID_LEN);
+
+        // Swapping sides yields the exact same merged vault (including id).
+        let swapped = merge_vaults(&remote, &local, 9_999);
+        assert_eq!(swapped.vault, out.vault);
+        let copy_swapped = swapped.vault.items.iter().find(|i| i.conflict).unwrap();
+        assert_eq!(copy_swapped.title, "Local");
+    }
+
+    #[test]
+    fn report_lists_added_updated_deleted_ids_relative_to_local() {
+        let local = vault_with(
+            vec![
+                item("keep", "Keep", 100),
+                item("upd", "Local", 1_000),
+                item("del", "Will delete", 1_000),
+            ],
+            1_000,
+        );
+        let remote = vault_with(
+            vec![
+                item("keep", "Keep", 100),
+                item("upd", "Remote wins", 2_000),
+                tombstone(item("del", "Will delete", 1_000), 2_000),
+                item("new", "Added by remote", 500),
+            ],
+            2_000,
+        );
+        let out = merge_vaults(&local, &remote, 0);
+        assert_eq!(out.report.added, vec!["new"]);
+        assert_eq!(out.report.updated, vec!["upd"]);
+        assert_eq!(out.report.deleted, vec!["del"]);
+        assert!(out.report.conflicts.is_empty());
+        // Conflict copies are never reported as added.
+        let with_conflict = vault_with(vec![item("c", "R", 1_100)], 1_100);
+        let local_c = vault_with(vec![item("c", "L", 1_000)], 1_000);
+        let out2 = merge_vaults(&local_c, &with_conflict, 0);
+        assert!(out2.report.added.is_empty());
+        assert_eq!(out2.report.conflict_ids(), vec!["c"]);
+    }
+
+    #[test]
+    fn merge_is_idempotent_once_sides_agree() {
+        let local = vault_with(vec![item("k", "Local", 1_000)], 1_000);
+        let remote = vault_with(vec![item("k", "Remote", 1_250)], 1_250);
+        let once = merge_vaults(&local, &remote, 0);
+        let again = merge_vaults(&once.vault, &once.vault, 9_999);
+        assert_eq!(again.vault, once.vault);
+        assert!(again.report.added.is_empty());
+        assert!(again.report.updated.is_empty());
+        assert!(again.report.deleted.is_empty());
+        assert!(again.report.conflicts.is_empty());
     }
 }
