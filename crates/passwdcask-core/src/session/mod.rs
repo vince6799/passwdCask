@@ -5,6 +5,10 @@
 //! keeps the decrypted [`Vault`] in memory only (never persisted in plaintext;
 //! see `docs/PLAN.md` §7.4). Lock/zeroization and unlock backoff arrive in T5.3b.
 
+pub mod init;
+
+pub use init::{create_vault, generate_vault_id, init_vault, InitError, InitResult};
+
 use crate::crypto::{
     derive_keys, AccountId, CryptoError, DerivedKeys, MasterPassword, SecretKey, SymKey,
 };

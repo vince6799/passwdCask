@@ -14,7 +14,7 @@
 | E2 Vault 容器格式 v1 | ✅ 2026-12-29 | 11/11 完成；`docs/FORMAT.md` 定稿 |
 | E3 TOTP | ✅ 2026-12-29 | 7/7 完成 |
 | E4 密码生成器 | ✅ 2026-12-30 | 8/8 完成（T4.2c 与 T4.3a 合并于 `a2ade0b`） |
-| E5 本地存储与会话 | 🟨 进行中（12/13） | T5.5b 完成；T5.6a 下一项 |
+| E5 本地存储与会话 | ✅ 2026-12-30 | 14/14 完成（T5.6a/T5.6b 合并提交） |
 | E6–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -92,7 +92,7 @@
 | T4.3a | [x] | `pin(len)` + 生成器开关联动（require_each 与 exclude 冲突处理） | `generator.rs` + 测试 | 单测 | 0.5h |
 | T4.3b | [x] | `docs/FORMAT.md`/`docs/CRYPTO.md` 增补生成策略与词表许可说明 | docs | 一致 | 0.5h |
 
-## E5 本地存储与会话（13 个微任务，≈18h）
+## E5 本地存储与会话（14 个微任务，≈19h）
 
 > 依赖：rusqlite(bundled)、dirs、keyring、rpassword（CLI 用）。本地 SQLite **只存密文**。
 
@@ -110,8 +110,8 @@
 | T5.4b | [x] | `latest_blob` / `history`（最近 10）/ `delete_local_blob`（保留远端） | `store/vault_store.rs` | 单测 | 0.75h |
 | T5.5a | [x] | `DeviceConfig`（TOML，`~/.config/passwdcask/config.toml`，0600）：仅非密字段 account_id/vault_id/remotes[]（MVP 每个 vault 仅允许 0..1 个 remote；列表结构预留后续主+备）；**不含主密码/Secret Key/任何密钥/token**（Secret Key 存 CredStore/keyring 或解锁时输入，见 PLAN §7.4） | `core/src/config.rs` | 序列化/权限测试 | 1.25h |
 | T5.5b | [x] | 断言配置结构无密码/Secret Key/token/密钥字段 + keyring 凭据接口（`CredStore` trait：keyring 实现 + 测试内存实现）+ env 回退 | `config.rs`、`store/creds.rs` | 单测 | 1h |
-| T5.6a | [ ] | `create_vault(password, name) -> InitResult{account_id, secret_key, blob, kit_data}`：生成 account_id/Secret Key/KdfParams、建首版容器（seq=1）、写本地库+非密 config、Secret Key 存 CredStore（不写 TOML） | `session/init.rs` | 初始化后可用 Secret Key 重开 | 1.5h |
-| T5.6b | [ ] | init 校验主密码强度 + 失败清理 + 重开测试 | `tests/session_init.rs` | 绿 | 0.75h |
+| T5.6a | [x] | `create_vault(password, name) -> InitResult{account_id, secret_key, blob, kit_data}`：生成 account_id/Secret Key/KdfParams、建首版容器（seq=1）、写本地库+非密 config、Secret Key 存 CredStore（不写 TOML） | `session/init.rs` | 初始化后可用 Secret Key 重开 | 1.5h |
+| T5.6b | [x] | init 校验主密码强度 + 失败清理 + 重开测试 | `tests/session_init.rs` | 绿 | 0.75h |
 
 ## E6 同步引擎（13 个微任务，≈24h）
 
