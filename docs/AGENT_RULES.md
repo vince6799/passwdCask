@@ -9,7 +9,7 @@
 2. 读 `docs/HANDOVER.md`（上次交接：进度 / 下一个微任务 / 未决问题）。
 3. 读 `docs/TASKS.md`，找到**第一个未勾选（⬜）的微任务**（按 Epic → 编号顺序）。
 4. 检查工作区：`git status --short`、`git log --oneline -3`、`git fetch origin && git status -sb`。若有未提交改动或落后/领先，先按 handover 恢复（见 §4）。
-5. 运行 `bash scripts/afp.sh` 取 AFP 基线。若已触发 soft（5h ≥ 75% 或 weekly ≥ 88%）或 hard（5h ≥ 85% 或 weekly ≥ 95%），直接走 §2 写交接并结束，不开始新任务。
+5. 运行 `bash scripts/afp.sh` 取 AFP 基线。若已触发 soft（5h ≥ 75% 或 weekly ≥ 95%）或 hard（5h ≥ 85% 或 weekly ≥ 98%），直接走 §2 写交接并结束，不开始新任务。
 6. 按微任务顺序开发；每完成一个微任务，先跑验收命令，再查一次 AFP（§1）。
 
 ## 1. AFP 监控规则
@@ -33,8 +33,8 @@
 - **阈值（默认；可用 env 覆盖：`AFP_SOFT/AFP_HARD/AFP_WEEKLY_SOFT/AFP_WEEKLY_HARD`）**：
   | 级别 | 5h 窗口 | weekly 窗口 | 动作 |
   |---|---|---|---|
-  | soft | ≥ 75% | ≥ 88% | 把**当前**微任务做完到干净可提交状态（commit+push+勾选 TASKS），**不再开新微任务**；刷新 HANDOVER；结束本轮回复（视为准停工） |
-  | hard | ≥ 85% | ≥ 95% | **立即停止**：不开始/不继续新工作；写 HANDOVER → commit+push → 结束本轮回复 |
+  | soft | ≥ 75% | ≥ 95% | 把**当前**微任务做完到干净可提交状态（commit+push+勾选 TASKS），**不再开新微任务**；刷新 HANDOVER；结束本轮回复（视为准停工） |
+  | hard | ≥ 85% | ≥ 98% | **立即停止**：不开始/不继续新工作；写 HANDOVER → commit+push → 结束本轮回复 |
   说明：75%→85% 之间的 10% 是收尾缓冲（写交接、跑最终验收、push 都要花 AFP）；weekly 软/硬阈值同理。
 - **自适应护栏**：开始任一微任务前，若「当前 5h percent + 8」≥ hard 阈值，则视为 soft：不开这个微任务，直接收尾并写 HANDOVER。（粗估单微任务消耗 = 5–8 个百分点；每次会话的实际消耗写进 HANDOVER 备查。）
 - **查询时机**：
@@ -52,7 +52,7 @@
 
 ## 2. 交接文档（`docs/HANDOVER.md`）
 
-**触发条件**：AFP 达到 soft/hard 阈值（默认 5h ≥ 75%/85%，weekly ≥ 88%/95%）；用户要求暂停；一轮对话结束前若有未完成工作；发现阻塞项（缺密钥、缺账号、编译环境损坏等）。
+**触发条件**：AFP 达到 soft/hard 阈值（默认 5h ≥ 75%/85%，weekly ≥ 95%/98%）；用户要求暂停；一轮对话结束前若有未完成工作；发现阻塞项（缺密钥、缺账号、编译环境损坏等）。
 
 必须包含（≤ 80 行，新内容在上，保留最近 3 次记录）：
 1. 生成时间（北京时间）与 AFP 快照：`5h percent / used / total / reset_at`，附带 weekly/monthly percent。

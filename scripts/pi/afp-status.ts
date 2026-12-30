@@ -7,7 +7,7 @@
  *
  * Shows: `AFP 5h 24% (494/2000) · wk 91% [soft]` (5h + weekly windows of
  * Agent Plan Personal; thresholds match scripts/afp.sh: 5h soft 75 / hard 85,
- * weekly soft 88 / hard 95; env overrides AFP_SOFT/AFP_HARD/AFP_WEEKLY_SOFT/AFP_WEEKLY_HARD).
+ * weekly soft 95 / hard 98; env overrides AFP_SOFT/AFP_HARD/AFP_WEEKLY_SOFT/AFP_WEEKLY_HARD).
  * Refreshes on session_start, turn_end, agent_settled, tool_execution_end (throttled)
  * and every 60s; `/afp` forces a refresh and prints the detailed breakdown.
  * Read-only: runs `arkcli usage plan --product agent-plan --format json`, consumes no model tokens.
@@ -59,8 +59,8 @@ function thresholds() {
 	return {
 		soft: numEnv("AFP_SOFT", 75),
 		hard: numEnv("AFP_HARD", 85),
-		weeklySoft: numEnv("AFP_WEEKLY_SOFT", 88),
-		weeklyHard: numEnv("AFP_WEEKLY_HARD", 95),
+		weeklySoft: numEnv("AFP_WEEKLY_SOFT", 95),
+		weeklyHard: numEnv("AFP_WEEKLY_HARD", 98),
 	};
 }
 

@@ -4,7 +4,7 @@
 
 ## 2026-12-30 22:12（E5 完成 + E6 推进到 6/13，weekly soft 触发收尾）
 
-- **生成时间 / AFP 快照**（北京时间 2026-12-30 22:12；`scripts/afp.sh` exit 2，level=soft，reasons=[weekly >= soft]）：
+- **生成时间 / AFP 快照**（北京时间 2026-12-30 22:12；`scripts/afp.sh` exit 2，level=soft，reasons=[weekly >= soft]；**注：用户随后将 weekly soft/hard 调整为 95%/98%，本记录为调整前快照**）：
   - 5h：**3.20%**（320.11 / 10000），reset_at `2026-12-31T02:40:34+08:00`
   - weekly：**88.09%**（30831.56 / 35000，≥ soft 88%），reset_at `2027-01-04T00:00:00+08:00`；monthly：30.83%
   - ⚠️ 下次开始先跑 `bash scripts/afp.sh`；若仍为 exit 2/3，按规则写交接/停工，不开新任务。

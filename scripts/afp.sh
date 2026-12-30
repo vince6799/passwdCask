@@ -7,8 +7,8 @@
 #   AFP_HARD=85         5h >= 85%  -> HARD STOP (write HANDOVER, end)
 #   AFP_SOFT=75         5h >= 75%  -> SOFT: finish current micro-task to clean state,
 #                                    no new micro-task (write/refresh HANDOVER)
-#   AFP_WEEKLY_SOFT=88  weekly >= 88% -> soft warn (same handling)
-#   AFP_WEEKLY_HARD=95  weekly >= 95% -> HARD STOP
+#   AFP_WEEKLY_SOFT=95  weekly >= 95% -> soft warn (same handling)
+#   AFP_WEEKLY_HARD=98  weekly >= 98% -> HARD STOP
 #
 # Output: JSON summary on stdout, one-line human summary on stderr.
 # Exit: 0 ok, 2 soft warn (finish current, prepare handover), 3 hard stop (handover + end), 1 error.
@@ -17,8 +17,8 @@ set -uo pipefail
 
 HARD="${AFP_HARD:-85}"
 SOFT="${AFP_SOFT:-75}"
-WK_SOFT="${AFP_WEEKLY_SOFT:-88}"
-WK_HARD="${AFP_WEEKLY_HARD:-95}"
+WK_SOFT="${AFP_WEEKLY_SOFT:-95}"
+WK_HARD="${AFP_WEEKLY_HARD:-98}"
 
 RAW_JSON="$(mktemp -t passwdcask_afp_raw)"
 trap 'rm -f "$RAW_JSON"' EXIT
