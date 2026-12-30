@@ -6,6 +6,7 @@
 //! authenticated ciphertext (`docs/PLAN.md` §7.2/§7.4).
 
 pub mod config;
+pub mod conformance;
 pub mod memory;
 
 pub use config::{

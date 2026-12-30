@@ -17,7 +17,7 @@
 | E5 本地存储与会话 | ✅ 2026-12-30 | 14/14 完成（T5.6a/T5.6b 合并提交） |
 | E6 同步引擎 | ✅ 2026-12-30 | 13/13 完成 |
 | E6 同步引擎 | 🟨 进行中（1/13） | 见下表 |
-| E7 RemoteStore 实现 | ⬜ | 见下表 |
+| E7 RemoteStore 实现 | 🟨 进行中（1/14） | T7.1a 完成；T7.2a 下一项 |
 | E8–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -138,7 +138,7 @@
 
 | ID | 状态 | 微任务 | 交付物 / 改动 | 验收 | 估算 |
 |---|---|---|---|---|---|
-| T7.1a | [ ] | 通用一致性测试 `conformance(store_factory)`（首次 put / get / head / NotFound / 条件写冲突 / 历史） | `core/src/remote/conformance.rs`（test 支撑） | 供三实现复用 | 1h |
+| T7.1a | [x] | 通用一致性测试 `conformance(store_factory)`（首次 put / get / head / NotFound / 条件写冲突 / 历史） | `core/src/remote/conformance.rs`（test 支撑） | 供三实现复用 | 1h |
 | T7.2a | [ ] | `LocalFolderStore`：路径布局 `vaults/<vault_id>.cblob`（可配根目录）、原子写 tmp+rename+fsync、head/get | `remote/local_folder.rs` | 通过 conformance | 1h |
 | T7.2b | [ ] | 条件写：`.lock` 独占锁（fs2 或 O_EXCL）+ 锁内比对当前 rev==base_rev；rev=sha256(bytes)；不匹配→Conflict | `remote/local_folder.rs` | conformance 冲突用例 | 1h |
 | T7.2c | [ ] | 并发测试（两线程同时 put 只有一方成功）+ 不存在→NotFound | `tests/remote_local.rs` | 绿 | 0.5h |
