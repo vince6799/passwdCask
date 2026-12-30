@@ -173,6 +173,7 @@ fn head_from_bytes(bytes: &[u8]) -> Result<RemoteHead, RemoteError> {
     ))
 }
 
+#[derive(Debug)]
 struct LockGuard {
     path: PathBuf,
 }
