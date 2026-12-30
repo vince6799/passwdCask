@@ -278,6 +278,11 @@ mod tests {
 
     #[test]
     fn resolve_uses_store_first_then_env_only_when_allowed() {
+        let _env_lock = crate::test_support::lock_env();
+        let _env_guard = crate::test_support::EnvGuard::new(&[
+            "PASSWDCASK_GITHUB_TOKEN",
+            "PASSWDCASK_WEBDAV_PASSWORD",
+        ]);
         let store = MemoryCredStore::new();
         std::env::set_var("PASSWDCASK_GITHUB_TOKEN", "env-token");
         std::env::set_var("PASSWDCASK_WEBDAV_PASSWORD", "env-pass");

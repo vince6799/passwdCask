@@ -347,6 +347,8 @@ mod tests {
 
     #[test]
     fn remote_credential_resolution_uses_keyring_then_env_extras() {
+        let _env_lock = crate::test_support::lock_env();
+        let _env_guard = crate::test_support::EnvGuard::new(&["PASSWDCASK_GITHUB_TOKEN"]);
         let cfg = RemoteConfig::Git {
             provider: GitProvider::GitHub,
             api_base: None,
