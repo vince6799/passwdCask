@@ -292,14 +292,80 @@ impl RemoteStore for WebDavStore {
 
     fn put(
         &self,
-        _base_rev: Option<&str>,
-        _blob: &[u8],
+        base_rev: Option<&str>,
+        blob: &[u8],
         _message: &str,
     ) -> Result<RemoteHead, RemoteError> {
-        // Implemented in T7.4b (MKCOL + conditional PUT).
-        Err(RemoteError::Unsupported(
-            "WebDAV conditional put is not implemented yet".into(),
-        ))
+        let container = parse_container(blob).map_err(|e| {
+            RemoteError::Other(format!("WebDAV put blob is not a valid container: {e}"))
+        })?;
+        let seq = container.seq;
+
+        // Ensure the `vaults/` collection exists via MKCOL (405 = already exists).
+        let mkcol_method =
+            reqwest::Method::from_bytes(b"MKCOL").expect("MKCOL is a valid method token");
+        let dir_url = format!(
+            "{}/{}",
+            self.config.url.trim_end_matches('/'),
+            WEBDAV_VAULT_DIR
+        );
+        let mkcol_resp =
+            self.send_following(mkcol_method, dir_url, |m, u| self.request(m.clone(), u))?;
+        let mkcol_status = mkcol_resp.status();
+        if !mkcol_status.is_success() && mkcol_status.as_u16() != 405 {
+            return Err(self.map_status(mkcol_status, Some(mkcol_resp.headers())));
+        }
+        drop(mkcol_resp);
+
+        let url = self.blob_url();
+        let response = self.send_following(reqwest::Method::PUT, url, |m, u| {
+            let mut req = self
+                .request(m.clone(), u)
+                .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+                .body(blob.to_vec());
+            match base_rev {
+                Some(etag) => {
+                    req = req.header(reqwest::header::IF_MATCH, etag);
+                }
+                None => {
+                    req = req.header(reqwest::header::IF_NONE_MATCH, "*");
+                }
+            }
+            req
+        })?;
+        let status = response.status();
+        if !status.is_success() {
+            let actual = response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            return match status.as_u16() {
+                409 | 412 => Err(RemoteError::Conflict {
+                    expected: base_rev.map(str::to_string),
+                    actual,
+                }),
+                401 | 403 => Err(RemoteError::Auth(format!(
+                    "WebDAV returned HTTP {}",
+                    status.as_u16()
+                ))),
+                404 => Err(RemoteError::NotFound),
+                429 => Err(self.map_status(status, Some(response.headers()))),
+                code => Err(RemoteError::Other(format!("WebDAV returned HTTP {code}"))),
+            };
+        }
+        let etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        drop(response);
+
+        let rev = match etag {
+            Some(rev) if !rev.is_empty() => rev,
+            _ => self.head()?.rev,
+        };
+        Ok(RemoteHead::new(rev, seq, blob.len() as u64))
     }
 
     fn list_history(&self) -> Result<Vec<RemoteHead>, RemoteError> {
@@ -508,5 +574,218 @@ mod tests {
         let dbg = format!("{store:?}");
         assert!(!dbg.contains("top-secret-password"));
         assert!(dbg.contains("[REDACTED]"));
+    }
+
+    fn blob_path_for(prefix: &str) -> String {
+        format!("/{prefix}/vaults/{VAULT_ID}.cblob")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_create_uses_mkcol_and_if_none_match() {
+        let server = MockServer::start().await;
+        let blob = conformance_blob(1, None);
+        Mock::given(method("MKCOL"))
+            .and(path("/dav/vaults"))
+            .and(header("authorization", basic_auth_value()))
+            .respond_with(ResponseTemplate::new(201))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(blob_path()))
+            .and(header("authorization", basic_auth_value()))
+            .and(header("if-none-match", "*"))
+            .respond_with(ResponseTemplate::new(201).insert_header("ETag", "\"etag-new\""))
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let blob_for_call = blob.clone();
+        let len = blob.len() as u64;
+        let head = tokio::task::spawn_blocking(move || {
+            store_for(&uri, "app-pass").put(None, &blob_for_call, "create")
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(head.rev, "\"etag-new\"");
+        assert_eq!(head.seq, 1);
+        assert_eq!(head.size, len);
+        let requests = server.received_requests().await.unwrap();
+        let methods: Vec<&str> = requests.iter().map(|r| r.method.as_str()).collect();
+        assert_eq!(methods, vec!["MKCOL", "PUT"]);
+        assert_eq!(requests[1].body, blob);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_update_sends_if_match_and_accepts_existing_mkcol_405() {
+        let server = MockServer::start().await;
+        let blob = conformance_blob(2, None);
+        Mock::given(method("MKCOL"))
+            .and(path("/dav/vaults"))
+            .respond_with(ResponseTemplate::new(405))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(blob_path()))
+            .and(header("if-match", "\"etag-old\""))
+            .and(header("authorization", basic_auth_value()))
+            .respond_with(ResponseTemplate::new(200).insert_header("ETag", "\"etag-updated\""))
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let blob_for_call = blob.clone();
+        let head = tokio::task::spawn_blocking(move || {
+            store_for(&uri, "app-pass").put(Some("\"etag-old\""), &blob_for_call, "update")
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(head.rev, "\"etag-updated\"");
+        assert_eq!(head.seq, 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_maps_412_409_404_and_mkcol_auth() {
+        let blob = conformance_blob(2, None);
+        // 412 conflict echoes expected rev and actual ETag if present.
+        let server = MockServer::start().await;
+        Mock::given(method("MKCOL"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(412).insert_header("ETag", "\"actual-etag\""))
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let blob_c = blob.clone();
+        let err = tokio::task::spawn_blocking(move || {
+            store_for(&uri, "app-pass").put(Some("\"old-etag\""), &blob_c, "x")
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert_eq!(
+            err,
+            RemoteError::Conflict {
+                expected: Some("\"old-etag\"".into()),
+                actual: Some("\"actual-etag\"".into())
+            }
+        );
+
+        for (code, check) in [(409u16, "conflict"), (404, "notfound")] {
+            let server = MockServer::start().await;
+            Mock::given(method("MKCOL"))
+                .respond_with(ResponseTemplate::new(201))
+                .mount(&server)
+                .await;
+            Mock::given(method("PUT"))
+                .respond_with(ResponseTemplate::new(code))
+                .mount(&server)
+                .await;
+            let uri = server.uri();
+            let blob_c = blob.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                store_for(&uri, "app-pass").put(None, &blob_c, "x")
+            })
+            .await
+            .unwrap();
+            match check {
+                "conflict" => assert!(matches!(result, Err(RemoteError::Conflict { .. }))),
+                "notfound" => assert_eq!(result.unwrap_err(), RemoteError::NotFound),
+                _ => unreachable!(),
+            }
+        }
+
+        // MKCOL 401 -> Auth.
+        let server = MockServer::start().await;
+        Mock::given(method("MKCOL"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let err = tokio::task::spawn_blocking(move || store_for(&uri, "bad").put(None, &blob, "x"))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err, RemoteError::Auth(_)), "{err:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_follows_same_origin_redirect_resending_body() {
+        let server = MockServer::start().await;
+        let blob = conformance_blob(2, None);
+        Mock::given(method("MKCOL"))
+            .and(path("/dav/vaults"))
+            .respond_with(ResponseTemplate::new(201))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(blob_path()))
+            .respond_with(ResponseTemplate::new(307).insert_header(
+                "Location",
+                "/moved/vaults/11223344556677889900aabbccddeeff.cblob",
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path(blob_path_for("moved")))
+            .and(header("if-none-match", "*"))
+            .and(header("authorization", basic_auth_value()))
+            .respond_with(ResponseTemplate::new(201).insert_header("ETag", "\"etag-redirected\""))
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let blob_for_call = blob.clone();
+        let head = tokio::task::spawn_blocking(move || {
+            store_for(&uri, "app-pass").put(None, &blob_for_call, "redirected")
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(head.rev, "\"etag-redirected\"");
+        let requests = server.received_requests().await.unwrap();
+        let put_requests: Vec<_> = requests
+            .iter()
+            .filter(|r| r.method.as_str() == "PUT")
+            .collect();
+        assert_eq!(put_requests.len(), 2);
+        assert_eq!(put_requests[1].body, blob);
+        assert_eq!(
+            put_requests[1].headers.get("authorization").unwrap(),
+            &basic_auth_value()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_without_etag_header_falls_back_to_head() {
+        let server = MockServer::start().await;
+        let blob = conformance_blob(1, None);
+        Mock::given(method("MKCOL"))
+            .respond_with(ResponseTemplate::new(201))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(204))
+            .mount(&server)
+            .await;
+        Mock::given(method("HEAD"))
+            .respond_with(ResponseTemplate::new(200).insert_header("ETag", "\"head-etag\""))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(blob.clone()))
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let head = tokio::task::spawn_blocking(move || {
+            store_for(&uri, "app-pass").put(None, &blob, "fallback head")
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(head.rev, "\"head-etag\"");
+        assert_eq!(head.seq, 1);
     }
 }

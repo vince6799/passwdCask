@@ -17,7 +17,7 @@
 | E5 本地存储与会话 | ✅ 2026-12-30 | 14/14 完成（T5.6a/T5.6b 合并提交） |
 | E6 同步引擎 | ✅ 2026-12-30 | 13/13 完成 |
 | E6 同步引擎 | 🟨 进行中（1/13） | 见下表 |
-| E7 RemoteStore 实现 | 🟨 进行中（10/14） | T7.4a 完成；T7.4b 下一项 |
+| E7 RemoteStore 实现 | 🟨 进行中（11/14） | T7.4b 完成；T7.4c 下一项 |
 | E8–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -148,7 +148,7 @@
 | T7.3d | [x] | wiremock 离线测试套件：首次写、条件写冲突、大文件路径、429 重试、401 Auth、404 NotFound | `tests/remote_github.rs` | 绿（无需真实网络） | 1.5h |
 | T7.3e | [x] | `GitHubConfig` 用户配置化（映射自通用 Git `RemoteConfig`，`provider` 固定 GitHub）：owner/repo/branch/path 不设内置默认（不再有 vince6799/caskdb 的 `default_preset()`）；branch 默认 `main`、path 模板 `vaults/<vault_id>.cblob`；缺 owner/repo 报错 + 单测 | `remote/github.rs` | 单测 | 0.25h |
 | T7.4a | [x] | `WebDavStore`：PROPFIND/HEAD/GET、ETag 作 rev、错误映射 | `remote/webdav.rs` | wiremock 测试 | 1.25h |
-| T7.4b | [ ] | `put` 带 `If-Match:<etag>`（新建 `If-None-Match:*`）、MKCOL 建目录、Basic Auth、重定向与 404/412 处理 | `remote/webdav.rs` | wiremock 测试 | 1.5h |
+| T7.4b | [x] | `put` 带 `If-Match:<etag>`（新建 `If-None-Match:*`）、MKCOL 建目录、Basic Auth、重定向与 404/412 处理 | `remote/webdav.rs` | wiremock 测试 | 1.5h |
 | T7.4c | [ ] | wiremock 测试套件：条件写/ETag 变化/404/412/MKCOL | `tests/remote_webdav.rs` | 绿 | 1h |
 | T7.5a | [ ] | 真实 GitHub 手动联调（可选；用户通过环境变量/配置提供自己的私有仓库 owner/repo，不内置 `caskdb`；脚本 `scripts/gh_smoke_check.sh` 或文档步骤，不跑 CI） | `docs/REMOTES.md` 操作步骤 | 用户确认后手测 | 0.75h |
 | T7.6a | [ ] | `docs/REMOTES.md` 编写：三种后端（LocalFolder/WebDAV/用户自配 GitHub）配置、token 权限（细粒度 contents 读写）、同步文件夹+LocalFolder 推荐、MVP 单 remote 限制、已知限制（git 历史/元数据） | docs | 完整可操作 | 0.5h |
