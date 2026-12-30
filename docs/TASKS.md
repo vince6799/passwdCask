@@ -15,7 +15,7 @@
 | E3 TOTP | ✅ 2026-12-29 | 7/7 完成 |
 | E4 密码生成器 | ✅ 2026-12-30 | 8/8 完成（T4.2c 与 T4.3a 合并于 `a2ade0b`） |
 | E5 本地存储与会话 | ✅ 2026-12-30 | 14/14 完成（T5.6a/T5.6b 合并提交） |
-| E6 同步引擎 | 🟨 进行中（1/13） | T6.1a 完成；T6.1b 下一项 |
+| E6 同步引擎 | 🟨 进行中（2/13） | T6.1b 完成；T6.2a 下一项 |
 | E6 同步引擎 | 🟨 进行中（1/13） | 见下表 |
 | E7–E12 | ⬜ | 见下表 |
 
@@ -120,7 +120,7 @@
 | ID | 状态 | 微任务 | 交付物 / 改动 | 验收 | 估算 |
 |---|---|---|---|---|---|
 | T6.1a | [x] | `RemoteStore` trait（`head/get/put(base_rev)/list_history`）+ `RemoteHead` + `RemoteError{Conflict,NotFound,Auth,Network,RateLimited,Unsupported,Other}` | `core/src/remote/mod.rs`（remote 改目录） | `cargo test -p passwdcask-core remote` | 1h |
-| T6.1b | [ ] | `MemoryStore` mock 实现（可注入冲突/网络失败/历史） | `remote/memory.rs`（cfg(test) 或 pub） | mock 单测 | 0.75h |
+| T6.1b | [x] | `MemoryStore` mock 实现（可注入冲突/网络失败/历史） | `remote/memory.rs`（cfg(test) 或 pub） | mock 单测 | 0.75h |
 | T6.2a | [ ] | `RemoteConfig`（Local/WebDAV/Git 非密字段；Git 通用配置预留 `provider`=GitHub/GitLab/Gitea + `api_base` + owner/repo/branch/path，MVP 仅 GitHub 可用，其余 `Unsupported`）+ keyring/env 凭据解析（`PASSWDCASK_GITHUB_TOKEN`、`PASSWDCASK_WEBDAV_PASSWORD`） | `remote/config.rs`、`store/creds.rs` | 单测 | 1.25h |
 | T6.2b | [ ] | 配置序列化不含 token/password/不内置默认仓库（无 `vince6799/caskdb`）断言测试 + env 回退测试 + 非 GitHub provider 返回 `Unsupported` | `tests/remote_config.rs` | 绿 | 0.5h |
 | T6.3a | [ ] | `merge` 骨架：按 item id；`updated_at` 新者胜；±5min 内双改 → 冲突；tombstone(`deleted_at`) 优先；结果确定性排序 | `core/src/sync/merge.rs`（sync 改目录） | `cargo test -p passwdcask-core sync` | 1.5h |

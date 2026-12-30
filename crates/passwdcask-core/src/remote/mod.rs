@@ -5,6 +5,10 @@
 //! passes the shared conformance suite. Remotes only ever see `.cblob`
 //! authenticated ciphertext (`docs/PLAN.md` §7.2/§7.4).
 
+pub mod memory;
+
+pub use memory::{MemoryOp, MemoryStore};
+
 use std::fmt;
 use thiserror::Error;
 

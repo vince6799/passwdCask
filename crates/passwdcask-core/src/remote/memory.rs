@@ -184,7 +184,12 @@ mod tests {
     fn test_blob(seq: u64) -> Vec<u8> {
         let ak = SymKey::from_bytes([0x42; 32]);
         let kdf = KdfParams::new(32_768, 1, 1, [0x11; 16]);
-        let vault = Vault::new("00112233445566778899aabbccddeeff", "acct", "Test", 1);
+        let vault = Vault::new(
+            "00112233445566778899aabbccddeeff",
+            "ffeeddccbbaa99887766554433221100",
+            "Test",
+            1,
+        );
         seal(&ak, &kdf, &vault, seq, None)
             .unwrap()
             .to_canonical_bytes()
