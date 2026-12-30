@@ -179,6 +179,31 @@ struct PutResponseContent {
 }
 
 #[derive(Debug, Deserialize)]
+struct RefResponse {
+    object: RefObject,
+}
+
+#[derive(Debug, Deserialize)]
+struct RefObject {
+    sha: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CommitResponse {
+    tree: CommitTree,
+}
+
+#[derive(Debug, Deserialize)]
+struct CommitTree {
+    sha: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct CurrentFileResponse {
+    sha: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 struct ContentsFile {
     content: Option<String>,
     encoding: Option<String>,
@@ -333,6 +358,237 @@ impl GitHubStore {
             .and_then(|s| s.trim().parse().ok())
     }
 
+    fn git_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/repos/{}/{}/{}",
+            self.config.api_base.trim_end_matches('/'),
+            self.config.owner,
+            self.config.repo,
+            suffix
+        )
+    }
+
+    /// Send a request created by `make`, retrying 429 responses up to
+    /// [`MAX_HTTP_RETRIES`] times with exponential backoff / `Retry-After`.
+    fn send_retrying<F>(&self, mut make: F) -> Result<reqwest::blocking::Response, RemoteError>
+    where
+        F: FnMut() -> reqwest::blocking::RequestBuilder,
+    {
+        let mut attempt = 0usize;
+        loop {
+            match make().send() {
+                Ok(response) => {
+                    if response.status().as_u16() == 429 {
+                        let retry_after = Self::parse_retry_after(response.headers());
+                        if attempt >= MAX_HTTP_RETRIES {
+                            return Err(RemoteError::RateLimited {
+                                retry_after_secs: retry_after,
+                            });
+                        }
+                        let delay = self.retry_delay(attempt, retry_after);
+                        if !delay.is_zero() {
+                            thread::sleep(delay);
+                        }
+                        attempt += 1;
+                        continue;
+                    }
+                    return Ok(response);
+                }
+                Err(err) => return Err(self.map_send_error(err)),
+            }
+        }
+    }
+
+    fn current_file_sha(&self) -> Result<Option<String>, RemoteError> {
+        let url = self.contents_url();
+        let response = self.send_retrying(|| {
+            self.request(reqwest::Method::GET, &url)
+                .query(&[("ref", self.config.branch.as_str())])
+        })?;
+        let status = response.status();
+        if status.as_u16() == 404 {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(self.map_put_status(None, status));
+        }
+        let parsed: CurrentFileResponse = response
+            .json()
+            .map_err(|e| RemoteError::Other(format!("invalid GitHub contents JSON: {e}")))?;
+        let sha = parsed
+            .sha
+            .ok_or_else(|| RemoteError::Other("GitHub contents response missing sha".into()))?;
+        if sha.trim().is_empty() {
+            return Err(RemoteError::Other(
+                "GitHub contents response has empty sha".into(),
+            ));
+        }
+        Ok(Some(sha))
+    }
+
+    fn get_ref_head(&self) -> Result<String, RemoteError> {
+        let url = self.git_url(&format!("git/ref/heads/{}", self.config.branch));
+        let response = self.send_retrying(|| self.request(reqwest::Method::GET, &url))?;
+        if !response.status().is_success() {
+            return Err(self.map_put_status(None, response.status()));
+        }
+        let parsed: RefResponse = response
+            .json()
+            .map_err(|e| RemoteError::Other(format!("invalid GitHub ref JSON: {e}")))?;
+        if parsed.object.sha.trim().is_empty() {
+            return Err(RemoteError::Other("GitHub ref has empty sha".into()));
+        }
+        Ok(parsed.object.sha)
+    }
+
+    fn post_git_json(
+        &self,
+        url: &str,
+        body: &serde_json::Value,
+        base_rev: Option<&str>,
+    ) -> Result<serde_json::Value, RemoteError> {
+        let response =
+            self.send_retrying(|| self.request(reqwest::Method::POST, url).json(body))?;
+        if !response.status().is_success() {
+            return Err(self.map_put_status(base_rev, response.status()));
+        }
+        response
+            .json()
+            .map_err(|e| RemoteError::Other(format!("invalid GitHub git JSON: {e}")))
+    }
+
+    fn put_large(
+        &self,
+        base_rev: Option<&str>,
+        blob: &[u8],
+        message: &str,
+    ) -> Result<RemoteHead, RemoteError> {
+        let container = parse_container(blob).map_err(|e| {
+            RemoteError::Other(format!("GitHub put blob is not a valid container: {e}"))
+        })?;
+        let file_path = self.config.blob_path(&self.vault_id);
+
+        // Conditional check against the current file blob sha.
+        let current = self.current_file_sha()?;
+        match (base_rev, current.as_deref()) {
+            (None, Some(actual)) => {
+                return Err(RemoteError::Conflict {
+                    expected: None,
+                    actual: Some(actual.to_string()),
+                })
+            }
+            (Some(expected), None) => {
+                return Err(RemoteError::Conflict {
+                    expected: Some(expected.to_string()),
+                    actual: None,
+                })
+            }
+            (Some(expected), Some(actual)) if expected != actual => {
+                return Err(RemoteError::Conflict {
+                    expected: Some(expected.to_string()),
+                    actual: Some(actual.to_string()),
+                })
+            }
+            _ => {}
+        }
+
+        // Read current branch head commit and its tree.
+        let head_commit = self.get_ref_head()?;
+        let commit_url = self.git_url(&format!("git/commits/{head_commit}"));
+        let commit_resp = self.send_retrying(|| self.request(reqwest::Method::GET, &commit_url))?;
+        if !commit_resp.status().is_success() {
+            return Err(self.map_put_status(base_rev, commit_resp.status()));
+        }
+        let commit_parsed: CommitResponse = commit_resp
+            .json()
+            .map_err(|e| RemoteError::Other(format!("invalid GitHub commit JSON: {e}")))?;
+        let base_tree_sha = commit_parsed.tree.sha;
+
+        // blob -> tree -> commit
+        let blob_resp = self.post_git_json(
+            &self.git_url("git/blobs"),
+            &serde_json::json!({
+                "content": base64::engine::general_purpose::STANDARD.encode(blob),
+                "encoding": "base64"
+            }),
+            base_rev,
+        )?;
+        let new_blob_sha = blob_resp
+            .get("sha")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RemoteError::Other("GitHub blob response missing sha".into()))?
+            .to_string();
+
+        let tree_resp = self.post_git_json(
+            &self.git_url("git/trees"),
+            &serde_json::json!({
+                "base_tree": base_tree_sha,
+                "tree": [{
+                    "path": file_path,
+                    "mode": "100644",
+                    "type": "blob",
+                    "sha": new_blob_sha,
+                }]
+            }),
+            base_rev,
+        )?;
+        let new_tree_sha = tree_resp
+            .get("sha")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RemoteError::Other("GitHub tree response missing sha".into()))?
+            .to_string();
+
+        let message = if message.is_empty() {
+            "passwdcask sync"
+        } else {
+            message
+        };
+        let commit_new_resp = self.post_git_json(
+            &self.git_url("git/commits"),
+            &serde_json::json!({
+                "message": message,
+                "tree": new_tree_sha,
+                "parents": [head_commit],
+            }),
+            base_rev,
+        )?;
+        let new_commit_sha = commit_new_resp
+            .get("sha")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RemoteError::Other("GitHub commit response missing sha".into()))?
+            .to_string();
+
+        // Re-check branch head before updating the ref (detect concurrent pushes).
+        let head_now = self.get_ref_head()?;
+        if head_now != head_commit {
+            return Err(RemoteError::Conflict {
+                expected: Some(
+                    base_rev
+                        .map(str::to_string)
+                        .unwrap_or_else(|| head_commit.clone()),
+                ),
+                actual: Some(head_now),
+            });
+        }
+
+        let ref_url = self.git_url(&format!("git/refs/heads/{}", self.config.branch));
+        let patch = self.send_retrying(|| {
+            self.request(reqwest::Method::PATCH, &ref_url)
+                .json(&serde_json::json!({"sha": new_commit_sha, "force": false}))
+        })?;
+        if !patch.status().is_success() {
+            return Err(self.map_put_status(base_rev, patch.status()));
+        }
+        Ok(RemoteHead::new(
+            new_blob_sha,
+            container.seq,
+            blob.len() as u64,
+        ))
+    }
+
     fn put_small(
         &self,
         base_rev: Option<&str>,
@@ -470,12 +726,10 @@ impl RemoteStore for GitHubStore {
         message: &str,
     ) -> Result<RemoteHead, RemoteError> {
         if blob.len() > SMALL_FILE_LIMIT {
-            // Large file path implemented in T7.3c (Git Data API).
-            return Err(RemoteError::Unsupported(
-                "GitHub large-file put (>1 MiB) is not implemented yet".into(),
-            ));
+            self.put_large(base_rev, blob, message)
+        } else {
+            self.put_small(base_rev, blob, message)
         }
-        self.put_small(base_rev, blob, message)
     }
 
     fn list_history(&self) -> Result<Vec<RemoteHead>, RemoteError> {
@@ -888,5 +1142,266 @@ mod tests {
         .unwrap();
         assert!(matches!(result, Err(RemoteError::RateLimited { .. })));
         assert_eq!(calls.load(Ordering::SeqCst), MAX_HTTP_RETRIES + 1);
+    }
+
+    fn large_blob(seq: u64) -> Vec<u8> {
+        use crate::crypto::kdf::KdfParams;
+        use crate::crypto::keys::SymKey;
+        use crate::format::seal;
+        use crate::vault::{Category, Field, FieldKind, Item, Vault};
+        let ak = SymKey::from_bytes([0x42; 32]);
+        let kdf = KdfParams::new(32_768, 1, 1, [0x11; 16]);
+        let mut vault = Vault::new(
+            "11223344556677889900aabbccddeeff",
+            "ffeeddccbbaa99887766554433221100",
+            "Large",
+            100,
+        );
+        for i in 0..17 {
+            let mut item = Item::new(format!("i{i}"), "Large Item", Category::SecureNote, 100);
+            item.fields = vec![Field::new(
+                "f-note",
+                FieldKind::Text,
+                "Note",
+                "x".repeat(65_000),
+            )];
+            vault.items.push(item);
+        }
+        let bytes = seal(&ak, &kdf, &vault, seq, None)
+            .unwrap()
+            .to_canonical_bytes()
+            .unwrap();
+        assert!(
+            bytes.len() > SMALL_FILE_LIMIT,
+            "test blob too small: {}",
+            bytes.len()
+        );
+        bytes
+    }
+
+    async fn mount_large_success_mocks_async(
+        server: &MockServer,
+        current_sha: Option<&str>,
+        ref_handler: impl Fn(usize) -> String + Send + Sync + 'static,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let file_path = format!("/repos/my-org/my-repo/contents/vaults/{VAULT_ID}.cblob");
+        if let Some(sha) = current_sha {
+            Mock::given(method("GET"))
+                .and(path(file_path.clone()))
+                .and(query_param("ref", "main"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"sha": sha, "encoding": "none", "content": ""})),
+                )
+                .mount(server)
+                .await;
+        } else {
+            Mock::given(method("GET"))
+                .and(path(file_path.clone()))
+                .and(query_param("ref", "main"))
+                .respond_with(ResponseTemplate::new(404))
+                .mount(server)
+                .await;
+        }
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        Mock::given(method("GET"))
+            .and(path("/repos/my-org/my-repo/git/ref/heads/main"))
+            .respond_with(move |_req: &wiremock::Request| {
+                let n = calls.fetch_add(1, Ordering::SeqCst);
+                ResponseTemplate::new(200).set_body_json(json!({"object": {"sha": ref_handler(n)}}))
+            })
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/repos/my-org/my-repo/git/commits/commit-1"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"tree": {"sha": "tree-1"}})),
+            )
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/my-org/my-repo/git/blobs"))
+            .respond_with(
+                ResponseTemplate::new(201).set_body_json(json!({"sha": "blob-sha-large"})),
+            )
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/my-org/my-repo/git/trees"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"sha": "tree-2"})))
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/repos/my-org/my-repo/git/commits"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"sha": "commit-2"})))
+            .mount(server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/repos/my-org/my-repo/git/refs/heads/main"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"object": {"sha": "commit-2"}})),
+            )
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_large_uses_git_data_api_and_returns_blob_sha() {
+        let server = MockServer::start().await;
+        let blob = large_blob(1);
+        mount_large_success_mocks_async(&server, None, |_| "commit-1".to_string()).await;
+        let uri = server.uri();
+        let blob_len = blob.len();
+        let blob_for_call = blob.clone();
+        let head = tokio::task::spawn_blocking(move || {
+            let cfg = GitHubConfig::new("my-org", "my-repo")
+                .unwrap()
+                .with_api_base(uri)
+                .unwrap();
+            GitHubStore::new(cfg, VAULT_ID, "test-pat").unwrap().put(
+                None,
+                &blob_for_call,
+                "large create",
+            )
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(head.rev, "blob-sha-large");
+        assert_eq!(head.seq, 1);
+        assert_eq!(head.size, blob_len as u64);
+
+        let requests = server.received_requests().await.unwrap();
+        let sequence: Vec<(String, String)> = requests
+            .iter()
+            .map(|r| (r.method.to_string(), r.url.path().to_string()))
+            .collect();
+        assert_eq!(
+            sequence,
+            vec![
+                (
+                    "GET".into(),
+                    format!("/repos/my-org/my-repo/contents/vaults/{VAULT_ID}.cblob")
+                ),
+                (
+                    "GET".into(),
+                    "/repos/my-org/my-repo/git/ref/heads/main".into()
+                ),
+                (
+                    "GET".into(),
+                    "/repos/my-org/my-repo/git/commits/commit-1".into()
+                ),
+                ("POST".into(), "/repos/my-org/my-repo/git/blobs".into()),
+                ("POST".into(), "/repos/my-org/my-repo/git/trees".into()),
+                ("POST".into(), "/repos/my-org/my-repo/git/commits".into()),
+                (
+                    "GET".into(),
+                    "/repos/my-org/my-repo/git/ref/heads/main".into()
+                ),
+                (
+                    "PATCH".into(),
+                    "/repos/my-org/my-repo/git/refs/heads/main".into()
+                ),
+            ]
+        );
+        let blob_body: serde_json::Value = requests[3].body_json().unwrap();
+        assert_eq!(blob_body["encoding"], "base64");
+        assert_eq!(
+            STANDARD
+                .decode(blob_body["content"].as_str().unwrap())
+                .unwrap(),
+            blob
+        );
+        let tree_body: serde_json::Value = requests[4].body_json().unwrap();
+        assert_eq!(tree_body["base_tree"], "tree-1");
+        assert_eq!(
+            tree_body["tree"][0]["path"],
+            format!("vaults/{VAULT_ID}.cblob")
+        );
+        assert_eq!(tree_body["tree"][0]["sha"], "blob-sha-large");
+        let commit_body: serde_json::Value = requests[5].body_json().unwrap();
+        assert_eq!(commit_body["message"], "large create");
+        assert_eq!(commit_body["tree"], "tree-2");
+        assert_eq!(commit_body["parents"][0], "commit-1");
+        let patch_body: serde_json::Value = requests[7].body_json().unwrap();
+        assert_eq!(patch_body["sha"], "commit-2");
+        assert_eq!(patch_body["force"], false);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_large_rejects_stale_file_sha_before_git_calls() {
+        let server = MockServer::start().await;
+        let blob = large_blob(2);
+        mount_large_success_mocks_async(&server, Some("remote-file-sha"), |_| {
+            "commit-1".to_string()
+        })
+        .await;
+        let uri = server.uri();
+        let result = tokio::task::spawn_blocking(move || {
+            let cfg = GitHubConfig::new("my-org", "my-repo")
+                .unwrap()
+                .with_api_base(uri)
+                .unwrap();
+            GitHubStore::new(cfg, VAULT_ID, "test-pat").unwrap().put(
+                Some("stale-base-sha"),
+                &blob,
+                "large update",
+            )
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(
+                result,
+                Err(RemoteError::Conflict {
+                    expected: Some(ref e),
+                    actual: Some(ref a)
+                }) if e == "stale-base-sha" && a == "remote-file-sha"
+            ),
+            "{result:?}"
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1, "must stop after contents CAS check");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_large_detects_branch_head_race_before_ref_patch() {
+        let server = MockServer::start().await;
+        let blob = large_blob(2);
+        mount_large_success_mocks_async(&server, Some("base-sha"), |n| {
+            if n == 0 {
+                "commit-1".to_string()
+            } else {
+                "commit-raced".to_string()
+            }
+        })
+        .await;
+        let uri = server.uri();
+        let result = tokio::task::spawn_blocking(move || {
+            let cfg = GitHubConfig::new("my-org", "my-repo")
+                .unwrap()
+                .with_api_base(uri)
+                .unwrap();
+            GitHubStore::new(cfg, VAULT_ID, "test-pat").unwrap().put(
+                Some("base-sha"),
+                &blob,
+                "large update",
+            )
+        })
+        .await
+        .unwrap();
+        assert!(
+            matches!(result, Err(RemoteError::Conflict { expected: Some(ref e), actual: Some(ref a) }) if e == "base-sha" && a == "commit-raced"),
+            "{result:?}"
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(
+            requests.iter().all(|r| r.method.to_string() != "PATCH"),
+            "must not PATCH ref after head race"
+        );
     }
 }
