@@ -47,6 +47,7 @@
 | `dirs` | 5 | 平台 config/data 目录解析（T5.1a） | MIT OR Apache-2.0 |
 | `rusqlite`（bundled） | 0.31 | 本地 SQLite 密文库（T5.2a；内置 SQLite 源码） | MIT（crate）/ SQLite 公有领域 |
 | `toml` | 0.8 | 设备配置 `config.toml` 序列化（T5.5a） | MIT OR Apache-2.0 |
+| `keyring` | 3 | OS 密钥链凭据存储（T5.5b；平台特性 apple-native/windows-native/linux-native） | MIT OR Apache-2.0 |
 
 ## 词表
 

@@ -206,6 +206,36 @@ mod tests {
     }
 
     #[test]
+    fn schema_contains_only_allowed_non_secret_fields() {
+        // Serialized field names are exactly the non-secret allow-list.
+        let mut cfg = DeviceConfig::new("a", "v");
+        cfg.remotes.push(RemoteConfig {
+            kind: "local".into(),
+        });
+        let text = cfg.to_toml().unwrap();
+        let lower = text.to_ascii_lowercase();
+        for forbidden in [
+            "password",
+            "secret_key",
+            "secret-key",
+            "token",
+            "private_key",
+            "master_key",
+            "recovery",
+        ] {
+            assert!(!lower.contains(forbidden), "unexpected field {forbidden}");
+        }
+        let parsed: toml::Value = toml::from_str(&text).unwrap();
+        let table = parsed.as_table().unwrap();
+        let mut keys: Vec<_> = table.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["account_id", "remotes", "vault_id"]);
+        let remote_table = table["remotes"].as_array().unwrap()[0].as_table().unwrap();
+        let remote_keys: Vec<_> = remote_table.keys().map(String::as_str).collect();
+        assert_eq!(remote_keys, ["kind"]);
+    }
+
+    #[test]
     fn rejects_more_than_one_remote() {
         let text = "account_id = \"a\"\nvault_id = \"v\"\n\n[[remotes]]\nkind = \"local\"\n\n[[remotes]]\nkind = \"local\"\n";
         let err = DeviceConfig::from_toml(text).unwrap_err();
