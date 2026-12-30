@@ -2,6 +2,32 @@
 
 > 规则见 `docs/AGENT_RULES.md`。新记录写在上方，保留最近 3 次。当前记录：
 
+## 2026-12-30 23:53（E6 完成 + E7 完成，E5–E7 收尾；用户已放宽 weekly 阈值）
+
+- **生成时间 / AFP 快照**（北京时间 2026-12-30 23:53；`scripts/afp.sh` exit 0，level=ok，tier=medium；**用户已将 weekly soft/hard 调整为 95%/98%**）：
+  - 5h：**12.48%**（1247.78 / 10000），reset_at `2026-12-31T02:40:34+08:00`
+  - weekly：**90.74%**（31759.23 / 35000），reset_at `2027-01-04T00:00:00+08:00`；monthly：31.76%
+  - 距新 weekly soft(95%) 约 4.26%；下次开始仍先跑 `bash scripts/afp.sh`。
+- **本轮完成（E5 收尾 + E6 全部 + E7 全部，全部已验证并 push）**：
+  - E5：T5.5a `1171118`、T5.5b `3e09296`、T5.6a/T5.6b `aa37308`（E5 14/14 ✅）。
+  - E6（13/13 ✅）：T6.1a `6492994`、T6.1b `81e1c9f`、T6.2a `1f4222e`、T6.2b `17eb265`、T6.3a `82efc5e`、T6.3b `92e7f99`、T6.3c `6379348`、T6.4a `?`（见 git log）、T6.4b/T6.4c `?`、T6.5a `?`、T6.6a `5836e63`、T6.7a `6379348`/`59c5bd5`；以 `git log --oneline` 为准。
+  - E7（14/14 ✅）：T7.1a `?`、T7.2a `c24adb8`、T7.2b `3832b12`/`68fd8d8`、T7.2c `764eb3f`、T7.3a `3563346`、T7.3b `d61a6f8`、T7.3c `2766813`/`643abf4`、T7.3d `520964e`、T7.3e `30f3b43`、T7.4a `b814d82`、T7.4b `3339325`、T7.4c `690bddf`、T7.5a `8bb252a`、T7.6a `a7bdbe6`。
+  - 另：用户阈值调整 commit（weekly soft 88→95、hard 95→98；`scripts/afp.sh`、`scripts/pi/afp-status.ts`、`docs/AGENT_RULES.md`）。
+  - `cargo fmt/clippy -D warnings/test --workspace` 全绿；新增 deps：`toml 0.8`、`keyring 3`、`base64 0.22`、`reqwest 0.12(blocking/json/rustls-tls)`、`wiremock 0.6(dev)`、`tokio 1(dev)`，均记入 `docs/DEPENDENCIES.md`。
+- **git 状态**：`HEAD` 为 `a7bdbe6`（本交接随后作为 docs commit 推送）；`git status -sb` 干净且与 `origin/main` 同步；push 成功。
+- **下一个微任务**：**T8.1a** — clap 最终骨架：全局 `--home/--json/--verbose`、子命令声明、退出码（0/2/3/4/5）。
+  - 交付：`crates/passwdcask-cli/src/main.rs` + `cli/src/cli.rs`；验收 `passwdcask --help` 列全命令。
+  - 第一步：把现有 `Cli` 移到 `cli.rs`，用 `#[command(subcommand)]` 占位声明 `init/emergency-kit/list/show/add/edit/rm/search/gen/totp/config/sync/export/import`；定义退出码常量/映射（0 成功、2 用法/配置/认证类、3 冲突/退避、4 远端/IO、5 其他，具体按 TASKS 后续命令统一）；保持 `--version` 与既有 `tests/cli_version.rs` 通过。
+- **进行中**：无。
+- **本轮决策/实现要点**：
+  1. `DeviceConfig` TOML（deny_unknown_fields，≤1 remote，0600）；`RemoteConfig` 内部 tag `kind=local|webdav|git`；`CredStore`（keyring/memory + 显式 env 回退）。
+  2. `init_vault` 校验主密码策略、持久化 blob+sync_state、0600 config、Secret Key 入 CredStore，失败回滚；`session` 目录模块。
+  3. `sync` 引擎：`merge_vaults`（±300s 冲突窗口、tombstone 胜、冲突副本 `conflict-<hash16>`）；`sync_once` 支持首次推/纯拉/合并推/条件写冲突重试 3 次/网络失败保留 dirty；**回退检测比较 `sync_state.last_seq` 而非本地 fork 最大 seq**；纯拉要求 `local.max_seq < remote.seq`；`VaultStore::restore_rev` + `list_remote_history`。
+  4. `LocalFolderStore`（vaults/<id>.cblob、O_EXCL `.lock` 5s 超时、60s 陈旧锁清理、tmp+fsync+rename+目录 fsync、0700/0600）；`GitHubStore`（Contents API 小文件 ≤1MiB / Git Data API 大文件、429 重试 3 次、ref PATCH 前二次校验 head）；`WebDavStore`（HEAD+GET ETag、MKCOL+条件 PUT、同源重定向、Basic Auth）；共享 `run_conformance`。
+  5. **偏差/修正**：T5.6a/T5.6b 合并提交 `aa37308`；`TASKS.md` E5 计数由 13 更正为 14；T7.2b/T7.3c 各有 clippy 修复 follow-up commit；`clippy | tail` 曾吞掉失败码（已改用 `/tmp/clippy.log` + `rc` 检查）。
+- **未决问题**：无阻塞。`MergeReport` 不实现 Serialize（避免带字段明文到 CLI JSON）；GitHub `list_history` 目前仅返回当前 head；WebDAV/GitHub 条件写依赖服务端能力（不支持时返回 Conflict/Unsupported）。
+- **环境备注**：arkcli SSO 可用；AFP 正常（新 weekly 95/98 阈值下 ok）；push 成功；工作区干净；本轮 test 全绿（unit + 集成 + wiremock）。
+
 ## 2026-12-30 22:12（E5 完成 + E6 推进到 6/13，weekly soft 触发收尾）
 
 - **生成时间 / AFP 快照**（北京时间 2026-12-30 22:12；`scripts/afp.sh` exit 2，level=soft，reasons=[weekly >= soft]；**注：用户随后将 weekly soft/hard 调整为 95%/98%，本记录为调整前快照**）：
@@ -52,28 +78,3 @@
   7. 测试覆盖：`tests/store_paths.rs`、`tests/store_db.rs`、`tests/session_unlock.rs`；单测覆盖 schema/DAO/session lock/unlock/backoff/save_new_version/history/delete。
 - **未决问题**：无阻塞；`sync_state` 字段当前语义为“远端跟踪 (last_rev/last_seq/last_sync_at) + dirty 本地待推送”，T6 同步引擎若需调整可改（尚无外部依赖）。
 - **环境备注**：arkcli SSO 可用；AFP 正常；新依赖已下载构建通过；push 成功；工作区干净。
-
-## 2026-12-30（E4 完成 + E5 启动，会话收尾）
-
-- **生成时间 / AFP 快照**：北京时间 2026-12-30 00:12（`scripts/afp.sh` exit 0，level=ok，tier=medium）。
-  - 5h：**6.61%**（661.18 / 10000），reset_at `2026-12-30T04:34:43+08:00`
-  - weekly：**84.60%**（29610.91 / 35000），reset_at `2027-01-04T00:00:00+08:00`；monthly：29.61%
-  - ⚠️ weekly 已接近 soft 阈值 88%：下次开始前先跑 `bash scripts/afp.sh`，若 exit 2/3 直接按规则收尾/停工，不开新任务。
-- **本轮完成（E4 8/8 + E5 T5.1a，全部已验证并 push）**：
-  - E4：T4.1a `d30fa7e`、T4.1b `43d2e4d`、T4.1c `6723bbc`、T4.2a `5f0bc12`、T4.2b `3dd52f9`、T4.2c + T4.3a `a2ade0b`、T4.3b `e3dc53c`。
-  - E5：T5.1a `38a2c31`。
-  - 结果：密码生成器完整（密码/口令短语/PIN/熵估计/EFF 词表）；`store/paths.rs` 与目录模块化完成；`docs/FORMAT.md` §6、`docs/CRYPTO.md` §10、`docs/DEPENDENCIES.md` 已更新；`cargo test --workspace` 全绿（128 unit + 全部集成测试）。
-- **git 状态**：`HEAD` 为 `38a2c31`（本交接随后作为 docs commit 推送）；`git status -sb` 干净且与 `origin/main` 同步；SSH push 正常。
-- **下一个微任务**：**T5.1b** — 路径/权限集成测试（临时目录布局、权限位）。
-  - 验收：`cargo test -p passwdcask-core store`（报告含 `tests/store_paths.rs` 全绿）
-  - 第一步：新建 `crates/passwdcask-core/tests/store_paths.rs`（临时目录 guard；`AppPaths::resolve(Some(tmp))` 布局断言、`ensure_dirs` 0700、`write_private_file` 0600/覆盖/收紧权限、非目录/缺父目录错误；可与 `src/store/paths.rs` 内单测互补，勿依赖真实 HOME）。
-- **进行中**：无。
-- **本轮决策/偏差**：
-  1. E4 字符集/预设定案：`SYMBOL_CHARS = !#$%&()*+,-./:;<=>?@[]^_{|}~`（不含引号/反斜杠/反引号/空白）；`AMBIGUOUS_CHARS = Il1O0`；default 20 位全类+排除易混+require_each，pin 6 位纯数字保留 0/1+无 require_each，compatible 16 位字母数字+排除易混+require_each；密码长度 1..=1024；PIN 4..=12；passphrase 1..=64 词、sep 非空≤8B 无控制字符；`add_number` 末尾追加一位 0-9。
-  2. 随机采样统一 `getrandom` 缓冲流 + 拒绝采样（≤256 用 1B，词表 7776 用 2B），`require_each` 整串拒绝重抽（条件均匀）；CSPRNG 失败返回 `GeneratorError::Random` 不降级。
-  3. 熵：`estimate_entropy_bits(policy)` 精确（容斥对数域；default ≈127.97 bits）；`estimate_passphrase_entropy_bits(count,add_number)` = count*log2(7776)+（可选 log2(10)）。
-  4. EFF Large Wordlist 原样嵌入（SHA-256 `addd3553…b903e`，CC BY 3.0 US，`src/wordlists/EFF-LICENSE.md` + DESPENDENCIES 已注明）；中文词表仅预留接口（`zh_words() -> None`、`ZH_WORDLIST_AVAILABLE=false`）。
-  5. **偏差**：T4.2c 代码与 T4.3a 代码被合并提交在同一 commit `a2ade0b`（已 push，未重写历史；TASKS 已补勾 T4.2c 并注记）。
-  6. E5 T5.1a：新增直接依赖 `dirs 5`（DEPENDENCIES 已记）；`store.rs` 改为 `store/{mod,paths}.rs`；`--home` 覆盖采用 `<home>/.config/passwdcask/` 与 `<home>/.local/share/passwdcask/`，数据库名 `passwdcask.db`；`ensure_private_dir` 创建并收紧 0700、`write_private_file` 创建/收紧 0600（Unix），空 `--home` 返回 `PathError::InvalidHome`。
-- **未决问题**：无阻塞（E4 `SYMBOL_CHARS`/预设/`MIN_PIN_LEN=4,MAX_PIN_LEN=12` 为本轮选定默认；如需调整请用户确认）。
-- **环境备注**：arkcli SSO 可用；AFP 正常；新依赖 `dirs 5` 已下载并通过构建；push 成功；工作区干净。
