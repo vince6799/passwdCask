@@ -10,6 +10,7 @@ pub mod conformance;
 pub mod github;
 pub mod local_folder;
 pub mod memory;
+pub mod webdav;
 
 pub use config::{
     GitProvider, RemoteConfig, RemoteConfigError, DEFAULT_BLOB_PATH_TEMPLATE, DEFAULT_GIT_BRANCH,
@@ -21,6 +22,7 @@ pub use github::{
 };
 pub use local_folder::{LocalFolderStore, LOCK_TIMEOUT, STALE_LOCK_AGE};
 pub use memory::{MemoryOp, MemoryStore};
+pub use webdav::{WebDavConfig, WebDavStore, MAX_REDIRECTS, WEBDAV_VAULT_DIR};
 
 use std::fmt;
 use thiserror::Error;
