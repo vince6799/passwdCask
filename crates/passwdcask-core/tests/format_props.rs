@@ -152,7 +152,7 @@ fn format_oversized_input_is_rejected_without_panic() {
     // Large but syntactically JSON-ish input (deeply invalid container).
     let mut json_like = Vec::with_capacity(1024 * 1024);
     json_like.push(b'{');
-    json_like.extend(std::iter::repeat(b' ').take(1024 * 1024));
+    json_like.extend(std::iter::repeat_n(b' ', 1024 * 1024));
     json_like.push(b'}');
     assert!(parse_container(&json_like).is_err());
     assert!(open(&fixed_ak(), &json_like).is_err());

@@ -6,7 +6,7 @@ default-members = ["crates/passwdcask-core", "crates/passwdcask-cli"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.89"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/vince6799/passwdCask"
 authors = ["passwdCask contributors"]
@@ -36,7 +36,7 @@ wiremock = "0.6"
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 zeroize = { version = "1", features = ["derive"] }
 proptest = "1"
-rusqlite = { version = "0.31", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 
 [profile.release]
 opt-level = "s"

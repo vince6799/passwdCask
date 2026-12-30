@@ -637,7 +637,7 @@ mod tests {
                 .chars()
                 .enumerate()
                 .map(|(i, c)| {
-                    if i % 3 == 0 {
+                    if i.is_multiple_of(3) {
                         format!(" {c}")
                     } else {
                         c.to_string()

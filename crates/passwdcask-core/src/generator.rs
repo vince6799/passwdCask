@@ -376,7 +376,7 @@ pub fn estimate_entropy_bits(policy: &PasswordPolicy) -> f64 {
             continue;
         }
         let term = (len * base.ln() - max_ln).exp();
-        if bits % 2 == 0 {
+        if bits.is_multiple_of(2) {
             scaled += term;
         } else {
             scaled -= term;

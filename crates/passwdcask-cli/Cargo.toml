@@ -15,4 +15,4 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-passwdcask-core = { path = "../passwdcask-core" }
+passwdcask-core = { path = "../passwdcask-core", version = "0.1.0" }

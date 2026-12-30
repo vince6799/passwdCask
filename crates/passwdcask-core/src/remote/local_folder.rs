@@ -9,7 +9,7 @@
 use super::{RemoteError, RemoteHead, RemoteStore};
 use crate::format::parse_container;
 use sha2::{Digest, Sha256};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -149,7 +149,7 @@ impl LocalFolderStore {
         }
         // Best-effort directory fsync so the rename is durable after a crash.
         #[cfg(unix)]
-        if let Ok(dir_file) = File::open(&dir) {
+        if let Ok(dir_file) = std::fs::File::open(&dir) {
             let _ = dir_file.sync_all();
         }
         Ok(())
