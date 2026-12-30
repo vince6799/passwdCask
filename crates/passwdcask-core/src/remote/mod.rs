@@ -17,7 +17,7 @@ pub use config::{
 pub use conformance::{conformance_blob, run_conformance};
 pub use github::{
     GitHubConfig, GitHubStore, DEFAULT_GITHUB_API_BASE, DEFAULT_GITHUB_BRANCH,
-    DEFAULT_GITHUB_PATH_TEMPLATE, SMALL_FILE_LIMIT,
+    DEFAULT_GITHUB_PATH_TEMPLATE, MAX_HTTP_RETRIES, RETRY_BASE_DELAY, SMALL_FILE_LIMIT,
 };
 pub use local_folder::{LocalFolderStore, LOCK_TIMEOUT, STALE_LOCK_AGE};
 pub use memory::{MemoryOp, MemoryStore};

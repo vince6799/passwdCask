@@ -11,8 +11,9 @@ use super::{RemoteConfig, RemoteError, RemoteHead, RemoteStore};
 use crate::format::parse_container;
 use base64::Engine as _;
 use secrecy::{ExposeSecret, SecretBox};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::thread;
 use std::time::Duration;
 
 /// Default GitHub REST API base URL (override for GitHub Enterprise).
@@ -25,6 +26,10 @@ pub const DEFAULT_GITHUB_PATH_TEMPLATE: &str = "vaults/<vault_id>.cblob";
 pub const SMALL_FILE_LIMIT: usize = 1024 * 1024;
 const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 const USER_AGENT: &str = concat!("passwdcask/", env!("CARGO_PKG_VERSION"));
+/// Maximum HTTP retries after the initial attempt for retryable responses (429).
+pub const MAX_HTTP_RETRIES: usize = 3;
+/// Base exponential-backoff delay when the server gives no `Retry-After`.
+pub const RETRY_BASE_DELAY: Duration = Duration::from_millis(250);
 
 /// Non-secret GitHub remote configuration. All repository fields are supplied
 /// by the user; no `default_preset()` / built-in account repository exists.
@@ -154,6 +159,25 @@ impl GitHubConfig {
     }
 }
 
+#[derive(Debug, Serialize)]
+struct PutFileBody<'a> {
+    message: &'a str,
+    content: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sha: Option<&'a str>,
+    branch: &'a str,
+}
+
+#[derive(Debug, Deserialize)]
+struct PutResponse {
+    content: Option<PutResponseContent>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PutResponseContent {
+    sha: String,
+}
+
 #[derive(Debug, Deserialize)]
 struct ContentsFile {
     content: Option<String>,
@@ -169,6 +193,7 @@ pub struct GitHubStore {
     vault_id: String,
     token: SecretBox<str>,
     client: reqwest::blocking::Client,
+    retry_base_delay: Duration,
 }
 
 impl fmt::Debug for GitHubStore {
@@ -209,7 +234,14 @@ impl GitHubStore {
             vault_id,
             token: SecretBox::from(token.into_boxed_str()),
             client,
+            retry_base_delay: RETRY_BASE_DELAY,
         })
+    }
+
+    /// Override the retry backoff base delay (used by tests to avoid sleeping).
+    pub fn with_retry_base_delay(mut self, delay: Duration) -> Self {
+        self.retry_base_delay = delay;
+        self
     }
 
     /// Configured owner/repo/branch/path/api_base.
@@ -264,6 +296,109 @@ impl GitHubStore {
                 RemoteError::RateLimited { retry_after_secs }
             }
             code => RemoteError::Other(format!("GitHub returned HTTP {code}")),
+        }
+    }
+
+    fn map_put_status(&self, base_rev: Option<&str>, status: reqwest::StatusCode) -> RemoteError {
+        match status.as_u16() {
+            401 | 403 => RemoteError::Auth(format!("GitHub returned HTTP {}", status.as_u16())),
+            404 => RemoteError::NotFound,
+            409 | 422 => RemoteError::Conflict {
+                expected: base_rev.map(str::to_string),
+                actual: None,
+            },
+            429 => RemoteError::RateLimited {
+                retry_after_secs: None,
+            },
+            code => RemoteError::Other(format!("GitHub returned HTTP {code}")),
+        }
+    }
+
+    fn retry_delay(&self, attempt: usize, retry_after_secs: Option<u64>) -> Duration {
+        match retry_after_secs {
+            Some(secs) => Duration::from_secs(secs),
+            None => {
+                let multiplier = 1u32.checked_shl(attempt as u32).unwrap_or(u32::MAX);
+                self.retry_base_delay
+                    .checked_mul(multiplier)
+                    .unwrap_or(self.retry_base_delay)
+            }
+        }
+    }
+
+    fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+        headers
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse().ok())
+    }
+
+    fn put_small(
+        &self,
+        base_rev: Option<&str>,
+        blob: &[u8],
+        message: &str,
+    ) -> Result<RemoteHead, RemoteError> {
+        let container = parse_container(blob).map_err(|e| {
+            RemoteError::Other(format!("GitHub put blob is not a valid container: {e}"))
+        })?;
+        let body = PutFileBody {
+            message: if message.is_empty() {
+                "passwdcask sync"
+            } else {
+                message
+            },
+            content: base64::engine::general_purpose::STANDARD.encode(blob),
+            sha: base_rev,
+            branch: &self.config.branch,
+        };
+        let url = self.contents_url();
+        let mut attempt = 0usize;
+        loop {
+            let mut request = self.request(reqwest::Method::PUT, &url).json(&body);
+            if base_rev.is_none() {
+                // Create-only request; no `sha` is sent for a new file.
+                request = request.header("If-None-Match", "*");
+            }
+            match request.send() {
+                Ok(response) => {
+                    let status = response.status();
+                    if status.as_u16() == 429 {
+                        let retry_after = Self::parse_retry_after(response.headers());
+                        if attempt >= MAX_HTTP_RETRIES {
+                            return Err(RemoteError::RateLimited {
+                                retry_after_secs: retry_after,
+                            });
+                        }
+                        let delay = self.retry_delay(attempt, retry_after);
+                        if !delay.is_zero() {
+                            thread::sleep(delay);
+                        }
+                        attempt += 1;
+                        continue;
+                    }
+                    if status.is_success() {
+                        let parsed: PutResponse = response.json().map_err(|e| {
+                            RemoteError::Other(format!("invalid GitHub put response JSON: {e}"))
+                        })?;
+                        let content = parsed.content.ok_or_else(|| {
+                            RemoteError::Other("GitHub put response missing content.sha".into())
+                        })?;
+                        if content.sha.trim().is_empty() {
+                            return Err(RemoteError::Other(
+                                "GitHub put response returned empty content.sha".into(),
+                            ));
+                        }
+                        return Ok(RemoteHead::new(
+                            content.sha,
+                            container.seq,
+                            blob.len() as u64,
+                        ));
+                    }
+                    return Err(self.map_put_status(base_rev, status));
+                }
+                Err(err) => return Err(self.map_send_error(err)),
+            }
         }
     }
 
@@ -330,14 +465,17 @@ impl RemoteStore for GitHubStore {
 
     fn put(
         &self,
-        _base_rev: Option<&str>,
-        _blob: &[u8],
-        _message: &str,
+        base_rev: Option<&str>,
+        blob: &[u8],
+        message: &str,
     ) -> Result<RemoteHead, RemoteError> {
-        // Implemented in T7.3b (small) / T7.3c (large).
-        Err(RemoteError::Unsupported(
-            "GitHub conditional put is not implemented yet".into(),
-        ))
+        if blob.len() > SMALL_FILE_LIMIT {
+            // Large file path implemented in T7.3c (Git Data API).
+            return Err(RemoteError::Unsupported(
+                "GitHub large-file put (>1 MiB) is not implemented yet".into(),
+            ));
+        }
+        self.put_small(base_rev, blob, message)
     }
 
     fn list_history(&self) -> Result<Vec<RemoteHead>, RemoteError> {
@@ -539,5 +677,216 @@ mod tests {
         let dbg = format!("{store:?}");
         assert!(!dbg.contains("super-secret-pat"));
         assert!(dbg.contains("[REDACTED]"));
+    }
+
+    fn body_json_for(blob: &[u8], message: &str) -> serde_json::Value {
+        json!({
+            "message": message,
+            "content": STANDARD.encode(blob),
+            "branch": "main"
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_small_create_omits_sha_and_sends_if_none_match() {
+        let server = MockServer::start().await;
+        let blob = conformance_blob(1, None);
+        Mock::given(method("PUT"))
+            .and(path(format!(
+                "/repos/my-org/my-repo/contents/vaults/{VAULT_ID}.cblob"
+            )))
+            .and(header("authorization", "Bearer test-pat"))
+            .and(header("if-none-match", "*"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+                "content": {"sha": "new-blob-sha", "name": format!("{VAULT_ID}.cblob")},
+                "commit": {"sha": "commit-sha"}
+            })))
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let blob_for_call = blob.clone();
+        let head = tokio::task::spawn_blocking(move || {
+            let cfg = GitHubConfig::new("my-org", "my-repo")
+                .unwrap()
+                .with_api_base(uri)
+                .unwrap();
+            GitHubStore::new(cfg, VAULT_ID, "test-pat")
+                .unwrap()
+                .with_retry_base_delay(Duration::ZERO)
+                .put(None, &blob_for_call, "initial import")
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(head.rev, "new-blob-sha");
+        assert_eq!(head.seq, 1);
+        assert_eq!(head.size, blob.len() as u64);
+
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value = requests[0].body_json().unwrap();
+        assert_eq!(body["message"], "initial import");
+        assert_eq!(body["branch"], "main");
+        assert_eq!(body["content"], STANDARD.encode(&blob));
+        assert!(body.get("sha").is_none(), "create must omit sha: {body}");
+        assert_eq!(body, body_json_for(&blob, "initial import"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_small_update_includes_base_rev_as_sha() {
+        let server = MockServer::start().await;
+        let blob = conformance_blob(2, None);
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "content": {"sha": "updated-blob-sha"}
+            })))
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let blob_for_call = blob.clone();
+        let head = tokio::task::spawn_blocking(move || {
+            let cfg = GitHubConfig::new("my-org", "my-repo")
+                .unwrap()
+                .with_api_base(uri)
+                .unwrap();
+            GitHubStore::new(cfg, VAULT_ID, "test-pat")
+                .unwrap()
+                .with_retry_base_delay(Duration::ZERO)
+                .put(Some("old-rev-sha"), &blob_for_call, "sync update")
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(head.rev, "updated-blob-sha");
+        assert_eq!(head.seq, 2);
+
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = requests[0].body_json().unwrap();
+        assert_eq!(body["sha"], "old-rev-sha");
+        assert!(requests[0].headers.get("if-none-match").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_small_maps_http_errors() {
+        let blob = conformance_blob(1, None);
+        let cases: &[(u16, &str)] = &[
+            (401, "auth"),
+            (403, "auth"),
+            (404, "notfound"),
+            (409, "conflict"),
+            (422, "conflict"),
+        ];
+        for (code, expected) in cases {
+            let server = MockServer::start().await;
+            Mock::given(method("PUT"))
+                .respond_with(ResponseTemplate::new(*code))
+                .mount(&server)
+                .await;
+            let uri = server.uri();
+            let blob_for_call = blob.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let cfg = GitHubConfig::new("my-org", "my-repo")
+                    .unwrap()
+                    .with_api_base(uri)
+                    .unwrap();
+                GitHubStore::new(cfg, VAULT_ID, "test-pat")
+                    .unwrap()
+                    .with_retry_base_delay(Duration::ZERO)
+                    .put(Some("base-sha"), &blob_for_call, "msg")
+            })
+            .await
+            .unwrap();
+            let err = result.unwrap_err();
+            match *expected {
+                "auth" => assert!(matches!(err, RemoteError::Auth(_)), "{code}: {err:?}"),
+                "notfound" => assert_eq!(err, RemoteError::NotFound, "{code}"),
+                "conflict" => assert!(
+                    matches!(
+                        err,
+                        RemoteError::Conflict {
+                            expected: Some(ref e),
+                            ..
+                        } if e == "base-sha"
+                    ),
+                    "{code}: {err:?}"
+                ),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_small_retries_429_three_times_then_succeeds() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let server = MockServer::start().await;
+        let blob = conformance_blob(1, None);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = Arc::clone(&calls);
+        Mock::given(method("PUT"))
+            .respond_with(move |_req: &wiremock::Request| {
+                let n = calls_clone.fetch_add(1, Ordering::SeqCst);
+                if n < MAX_HTTP_RETRIES {
+                    ResponseTemplate::new(429).insert_header("Retry-After", "0")
+                } else {
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"content": {"sha": "after-retry"}}))
+                }
+            })
+            .mount(&server)
+            .await;
+
+        let uri = server.uri();
+        let blob_for_call = blob.clone();
+        let head = tokio::task::spawn_blocking(move || {
+            let cfg = GitHubConfig::new("my-org", "my-repo")
+                .unwrap()
+                .with_api_base(uri)
+                .unwrap();
+            GitHubStore::new(cfg, VAULT_ID, "test-pat")
+                .unwrap()
+                .with_retry_base_delay(Duration::ZERO)
+                .put(None, &blob_for_call, "retry")
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(head.rev, "after-retry");
+        assert_eq!(calls.load(Ordering::SeqCst), MAX_HTTP_RETRIES + 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn put_small_returns_rate_limited_after_retry_exhaustion() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let server = MockServer::start().await;
+        let blob = conformance_blob(1, None);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = Arc::clone(&calls);
+        Mock::given(method("PUT"))
+            .respond_with(move |_req: &wiremock::Request| {
+                calls_clone.fetch_add(1, Ordering::SeqCst);
+                ResponseTemplate::new(429).insert_header("Retry-After", "0")
+            })
+            .mount(&server)
+            .await;
+        let uri = server.uri();
+        let result = tokio::task::spawn_blocking(move || {
+            let cfg = GitHubConfig::new("my-org", "my-repo")
+                .unwrap()
+                .with_api_base(uri)
+                .unwrap();
+            GitHubStore::new(cfg, VAULT_ID, "test-pat")
+                .unwrap()
+                .with_retry_base_delay(Duration::ZERO)
+                .put(None, &blob, "retry exhausted")
+        })
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(RemoteError::RateLimited { .. })));
+        assert_eq!(calls.load(Ordering::SeqCst), MAX_HTTP_RETRIES + 1);
     }
 }
