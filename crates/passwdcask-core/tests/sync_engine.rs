@@ -286,3 +286,172 @@ fn scenario_network_failure_retry_pushes_retained_local_state() {
     assert_eq!(remote.get().unwrap(), bytes);
     assert!(!get_sync_state(&conn, VAULT_ID).unwrap().unwrap().dirty);
 }
+
+/// Store wrapper that flips a byte of the first `get` response to simulate a
+/// tampered/corrupted download.
+struct TamperGetStore {
+    inner: MemoryStore,
+    tampered: std::sync::atomic::AtomicBool,
+}
+
+impl RemoteStore for TamperGetStore {
+    fn head(&self) -> Result<RemoteHead, RemoteError> {
+        self.inner.head()
+    }
+    fn get(&self) -> Result<Vec<u8>, RemoteError> {
+        let mut bytes = self.inner.get()?;
+        if !self
+            .tampered
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            if let Some(last) = bytes.last_mut() {
+                *last ^= 0x01;
+            }
+        }
+        Ok(bytes)
+    }
+    fn put(
+        &self,
+        base_rev: Option<&str>,
+        blob: &[u8],
+        message: &str,
+    ) -> Result<RemoteHead, RemoteError> {
+        self.inner.put(base_rev, blob, message)
+    }
+    fn list_history(&self) -> Result<Vec<RemoteHead>, RemoteError> {
+        self.inner.list_history()
+    }
+}
+
+/// Store wrapper whose first `head` reports a bogus (higher) seq.
+struct SeqLiarStore {
+    inner: MemoryStore,
+    lied: std::sync::atomic::AtomicBool,
+}
+
+impl RemoteStore for SeqLiarStore {
+    fn head(&self) -> Result<RemoteHead, RemoteError> {
+        let mut head = self.inner.head()?;
+        if !self.lied.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            head.seq += 1;
+        }
+        Ok(head)
+    }
+    fn get(&self) -> Result<Vec<u8>, RemoteError> {
+        self.inner.get()
+    }
+    fn put(
+        &self,
+        base_rev: Option<&str>,
+        blob: &[u8],
+        message: &str,
+    ) -> Result<RemoteHead, RemoteError> {
+        self.inner.put(base_rev, blob, message)
+    }
+    fn list_history(&self) -> Result<Vec<RemoteHead>, RemoteError> {
+        self.inner.list_history()
+    }
+}
+
+#[test]
+fn tamper_detection_rejects_remote_bytes_with_mismatched_rev() {
+    let conn = open_in_memory().unwrap();
+    let remote = MemoryStore::new();
+    let v1 = vault_with(&["a"], 100);
+    let (_, _, payload1) = store_local(&conn, &v1, 1, None, 10);
+    set_state(&conn, None, 0, true);
+    let first = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v1, 1000).unwrap();
+    let rev1 = first.remote_head.unwrap().rev;
+
+    // Remote advances to seq 2 with valid ciphertext.
+    let v2 = vault_with(&["a", "b"], 200);
+    let (bytes2, _, payload2) = seal_bytes(&v2, 2, Some(&payload1));
+    remote.put(Some(&rev1), &bytes2, "remote").unwrap();
+
+    let tampered = TamperGetStore {
+        inner: remote,
+        tampered: std::sync::atomic::AtomicBool::new(false),
+    };
+    let err = sync_once(&tampered, &conn, &test_ak(), &test_kdf(), &v1, 2000).unwrap_err();
+    assert!(matches!(err, SyncError::RevMismatch { .. }), "{err:?}");
+    let _ = payload2;
+}
+
+#[test]
+fn tamper_detection_rejects_invalid_prev_chain() {
+    let conn = open_in_memory().unwrap();
+    let remote = MemoryStore::new();
+    let v1 = vault_with(&["a"], 100);
+    let (_, _, _) = store_local(&conn, &v1, 1, None, 10);
+    set_state(&conn, None, 0, true);
+    let first = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v1, 1000).unwrap();
+    let rev1 = first.remote_head.unwrap().rev;
+
+    // Remote seq 2 claims a bogus previous payload hash.
+    let v2 = vault_with(&["a", "b"], 200);
+    let bogus_prev = "0".repeat(64);
+    let (bytes2, _, _) = seal_bytes(&v2, 2, Some(&bogus_prev));
+    remote.put(Some(&rev1), &bytes2, "bad prev").unwrap();
+
+    let err = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v1, 2000).unwrap_err();
+    assert!(
+        matches!(err, SyncError::PrevChainInvalid { seq: 2, .. }),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn tamper_detection_rejects_head_seq_mismatching_container_seq() {
+    let conn = open_in_memory().unwrap();
+    let remote = MemoryStore::new();
+    let v1 = vault_with(&["a"], 100);
+    let (_, _, payload1) = store_local(&conn, &v1, 1, None, 10);
+    set_state(&conn, None, 0, true);
+    let first = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v1, 1000).unwrap();
+    let rev1 = first.remote_head.unwrap().rev;
+
+    let v2 = vault_with(&["a", "b"], 200);
+    let (bytes2, _, _) = seal_bytes(&v2, 2, Some(&payload1));
+    remote.put(Some(&rev1), &bytes2, "remote").unwrap();
+
+    let liar = SeqLiarStore {
+        inner: remote,
+        lied: std::sync::atomic::AtomicBool::new(false),
+    };
+    let err = sync_once(&liar, &conn, &test_ak(), &test_kdf(), &v1, 2000).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            SyncError::SeqMismatch {
+                head_seq: 3,
+                container_seq: 2
+            }
+        ),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn tamper_detection_rejects_seq_rollback() {
+    let conn = open_in_memory().unwrap();
+    let remote = MemoryStore::new();
+    let v1 = vault_with(&["a"], 100);
+    let (_, _, payload1) = store_local(&conn, &v1, 1, None, 10);
+    set_state(&conn, None, 0, true);
+    sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v1, 1000).unwrap();
+
+    let v3 = vault_with(&["a", "x"], 300);
+    store_local(&conn, &v3, 3, Some(&payload1), 1500);
+    set_state(&conn, Some("stale-rev"), 1, true);
+    let err = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v3, 2000).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            SyncError::RollbackDetected {
+                remote_seq: 1,
+                local_seq: 3
+            }
+        ),
+        "{err:?}"
+    );
+}

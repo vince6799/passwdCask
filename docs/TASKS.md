@@ -15,7 +15,7 @@
 | E3 TOTP | ✅ 2026-12-29 | 7/7 完成 |
 | E4 密码生成器 | ✅ 2026-12-30 | 8/8 完成（T4.2c 与 T4.3a 合并于 `a2ade0b`） |
 | E5 本地存储与会话 | ✅ 2026-12-30 | 14/14 完成（T5.6a/T5.6b 合并提交） |
-| E6 同步引擎 | 🟨 进行中（10/13） | T6.4c 完成；T6.5a 下一项 |
+| E6 同步引擎 | 🟨 进行中（11/13） | T6.5a 完成；T6.6a 下一项 |
 | E6 同步引擎 | 🟨 进行中（1/13） | 见下表 |
 | E7–E12 | ⬜ | 见下表 |
 
@@ -129,7 +129,7 @@
 | T6.4a | [x] | `sync_once` 主流程：head→本地 last_rev 相同则 no-op→远端 seq < 本地 max→`RollbackDetected`→get+校验 rev→open→merge→变更则 seq+1/prev=上版 payload_hash seal→put(base_rev=head.rev)→更新本地/sync_state | `core/src/sync/engine.rs` | mock 场景测试 | 1.5h |
 | T6.4b | [x] | 409/Conflict 重拉重试 ≤3 次后 `ConflictExhausted`；网络失败保留本地待同步；幂等重复 sync 无变更 | `sync/engine.rs` | mock 测试 | 1.25h |
 | T6.4c | [x] | mock 场景集成测试：首次推、纯拉、pull+merge+push、冲突重试、网络失败后重试 | `tests/sync_engine.rs` | 绿 | 1h |
-| T6.5a | [ ] | 回退/篡改检测：rev 不匹配、seq 回退、prev 链非法 → 明确错误码 + 测试 | `sync/engine.rs` + `tests/sync_engine.rs` | 绿 | 0.75h |
+| T6.5a | [x] | 回退/篡改检测：rev 不匹配、seq 回退、prev 链非法 → 明确错误码 + 测试 | `sync/engine.rs` + `tests/sync_engine.rs` | 绿 | 0.75h |
 | T6.6a | [ ] | `list_history` 适配 + `restore_rev(local_rev)`（用旧容器内容重新 seal 为 seq+1）+ 测试 | `sync/engine.rs`、`store/vault_store.rs` | 测试通过 | 0.75h |
 | T6.7a | [ ] | proptest 同步不变量：并发编辑、离线 7 天、删除 vs 编辑、乱序、幂等 | `tests/sync_props.rs` | 绿 | 1.5h |
 

@@ -23,11 +23,12 @@ use crate::format::{
 };
 use crate::remote::{RemoteError, RemoteHead, RemoteStore};
 use crate::store::db::{
-    get_sync_state, latest_blob, save_blob, set_sync_state, BlobRecord, BlobSource, DbError,
-    SyncState,
+    get_sync_state, latest_blob, recent_blobs, save_blob, set_sync_state, BlobRecord, BlobSource,
+    DbError, SyncState,
 };
 use crate::vault::Vault;
 use rusqlite::Connection;
+use std::collections::HashMap;
 use thiserror::Error;
 
 /// Maximum conditional-write conflict retries after the initial attempt.
@@ -98,6 +99,24 @@ pub enum SyncError {
         /// Computed rev.
         actual: String,
     },
+    /// Remote head seq does not match the downloaded container's seq.
+    #[error("seq mismatch: head seq {head_seq}, container seq {container_seq}")]
+    SeqMismatch {
+        /// Sequence reported by the remote head.
+        head_seq: u64,
+        /// Sequence inside the downloaded container.
+        container_seq: u64,
+    },
+    /// A version's `prev` does not match the previous version's payload hash.
+    #[error("prev chain invalid at seq {seq}: expected {expected:?}, actual {actual:?}")]
+    PrevChainInvalid {
+        /// Sequence number of the version with the bad link.
+        seq: u64,
+        /// Expected previous payload hash (`None` for seq 1).
+        expected: Option<String>,
+        /// Actual `prev` field.
+        actual: Option<String>,
+    },
     /// Sequence number overflow while sealing a new version.
     #[error("sequence number overflow for vault {0}")]
     SequenceOverflow(String),
@@ -113,13 +132,19 @@ struct LocalState {
     latest: Option<BlobRecord>,
     max_seq: u64,
     latest_payload_hash: Option<String>,
+    /// Payload hashes by seq for locally cached versions (for prev-chain checks).
+    payloads_by_seq: HashMap<u64, Vec<String>>,
     state: Option<SyncState>,
 }
 
 fn load_local(conn: &Connection, vault_id: &str) -> Result<LocalState, SyncError> {
     let latest = latest_blob(conn, vault_id)?;
+    let recent = recent_blobs(conn, vault_id, 10)?;
+
+    let mut payloads_by_seq: HashMap<u64, Vec<String>> = HashMap::new();
+    let mut chain: Vec<(u64, Option<String>, String)> = Vec::new();
     let mut latest_payload_hash = None;
-    if let Some(record) = &latest {
+    for record in &recent {
         let actual = container_rev_hex(&record.bytes);
         if actual != record.rev {
             return Err(SyncError::RevMismatch {
@@ -128,8 +153,53 @@ fn load_local(conn: &Connection, vault_id: &str) -> Result<LocalState, SyncError
             });
         }
         let container = parse_container(&record.bytes)?;
-        latest_payload_hash = Some(container.payload_hash_hex());
+        let payload_hash = container.payload_hash_hex();
+        payloads_by_seq
+            .entry(record.seq)
+            .or_default()
+            .push(payload_hash.clone());
+        chain.push((record.seq, container.prev.clone(), record.rev.clone()));
+        if let Some(l) = &latest {
+            if l.rev == record.rev && l.seq == record.seq {
+                latest_payload_hash = Some(payload_hash);
+            }
+        }
     }
+    if let Some(record) = &latest {
+        if latest_payload_hash.is_none() {
+            let actual = container_rev_hex(&record.bytes);
+            if actual != record.rev {
+                return Err(SyncError::RevMismatch {
+                    expected: record.rev.clone(),
+                    actual,
+                });
+            }
+            latest_payload_hash = Some(parse_container(&record.bytes)?.payload_hash_hex());
+        }
+    }
+
+    // Validate locally cached prev structural invariants. Cross-version
+    // predecessor hash matching is done for downloaded remote versions where
+    // the local state proves the parent (see sync_once_inner).
+    for (seq, prev, _rev) in &chain {
+        if *seq == 1 && prev.is_some() {
+            return Err(SyncError::PrevChainInvalid {
+                seq: 1,
+                expected: None,
+                actual: prev.clone(),
+            });
+        }
+        if *seq > 1 && prev.is_none() {
+            return Err(SyncError::PrevChainInvalid {
+                seq: *seq,
+                expected: payloads_by_seq
+                    .get(&(seq - 1))
+                    .and_then(|v| v.first().cloned()),
+                actual: None,
+            });
+        }
+    }
+
     let state = get_sync_state(conn, vault_id)?;
     let max_seq = latest
         .as_ref()
@@ -140,8 +210,15 @@ fn load_local(conn: &Connection, vault_id: &str) -> Result<LocalState, SyncError
         latest,
         max_seq,
         latest_payload_hash,
+        payloads_by_seq,
         state,
     })
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn mark_synced(
@@ -318,6 +395,15 @@ fn sync_once_inner(
 
     let remote_bytes = remote.get()?;
     let remote_content_rev = container_rev_hex(&remote_bytes);
+    // Backends whose rev is a SHA-256 content hash (local folder / memory)
+    // must match the downloaded bytes; ETag/git-sha backends are skipped here
+    // and covered by authenticated container parsing.
+    if is_sha256_hex(&head.rev) && remote_content_rev != head.rev {
+        return Err(SyncError::RevMismatch {
+            expected: head.rev.clone(),
+            actual: remote_content_rev,
+        });
+    }
     let opened = open_container(ak, &remote_bytes)?;
     if opened.vault.id != vault.id || opened.vault.account_id != vault.account_id {
         return Err(SyncError::VaultMismatch(
@@ -325,10 +411,52 @@ fn sync_once_inner(
         ));
     }
     if opened.seq != head.seq {
-        return Err(SyncError::VaultMismatch(format!(
-            "remote head seq {} does not match container seq {}",
-            head.seq, opened.seq
-        )));
+        return Err(SyncError::SeqMismatch {
+            head_seq: head.seq,
+            container_seq: opened.seq,
+        });
+    }
+    // Validate the remote container's prev link.
+    //
+    // Structural invariants always apply (`seq == 1` -> `prev == None`,
+    // `seq > 1` -> `prev == Some`). Additionally, when the remote is exactly
+    // one version ahead of a clean local state, its `prev` must equal the local
+    // latest payload hash (proving linear descent). Forks/jumps where the
+    // parent is not in local state cannot be hash-compared here.
+    if opened.seq == 1 {
+        if opened.prev.is_some() {
+            return Err(SyncError::PrevChainInvalid {
+                seq: 1,
+                expected: None,
+                actual: opened.prev.clone(),
+            });
+        }
+    } else {
+        match &opened.prev {
+            None => {
+                return Err(SyncError::PrevChainInvalid {
+                    seq: opened.seq,
+                    expected: local
+                        .payloads_by_seq
+                        .get(&(opened.seq - 1))
+                        .and_then(|v| v.first().cloned()),
+                    actual: None,
+                });
+            }
+            Some(prev_hash) => {
+                if !dirty && opened.seq == local.max_seq + 1 {
+                    if let Some(expected) = &local.latest_payload_hash {
+                        if prev_hash != expected {
+                            return Err(SyncError::PrevChainInvalid {
+                                seq: opened.seq,
+                                expected: Some(expected.clone()),
+                                actual: Some(prev_hash.clone()),
+                            });
+                        }
+                    }
+                }
+            }
+        }
     }
     let remote_payload_hash = opened.payload_hash.clone();
 
