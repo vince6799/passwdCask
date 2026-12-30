@@ -10,9 +10,9 @@
   - 距新 weekly soft(95%) 约 4.26%；下次开始仍先跑 `bash scripts/afp.sh`。
 - **本轮完成（E5 收尾 + E6 全部 + E7 全部，全部已验证并 push）**：
   - E5：T5.5a `1171118`、T5.5b `3e09296`、T5.6a/T5.6b `aa37308`（E5 14/14 ✅）。
-  - E6（13/13 ✅）：T6.1a `6492994`、T6.1b `81e1c9f`、T6.2a `1f4222e`、T6.2b `17eb265`、T6.3a `82efc5e`、T6.3b `92e7f99`、T6.3c `6379348`、T6.4a `?`（见 git log）、T6.4b/T6.4c `?`、T6.5a `?`、T6.6a `5836e63`、T6.7a `6379348`/`59c5bd5`；以 `git log --oneline` 为准。
-  - E7（14/14 ✅）：T7.1a `?`、T7.2a `c24adb8`、T7.2b `3832b12`/`68fd8d8`、T7.2c `764eb3f`、T7.3a `3563346`、T7.3b `d61a6f8`、T7.3c `2766813`/`643abf4`、T7.3d `520964e`、T7.3e `30f3b43`、T7.4a `b814d82`、T7.4b `3339325`、T7.4c `690bddf`、T7.5a `8bb252a`、T7.6a `a7bdbe6`。
-  - 另：用户阈值调整 commit（weekly soft 88→95、hard 95→98；`scripts/afp.sh`、`scripts/pi/afp-status.ts`、`docs/AGENT_RULES.md`）。
+  - E6（13/13 ✅）：T6.1a `6492994`、T6.1b `81e1c9f`、T6.2a `1f4222e`、T6.2b `17eb265`、T6.3a `82efc5e`、T6.3b `92e7f99`、T6.3c `6379348`、T6.4a `b42b586`、T6.4b `252c8b8`、T6.4c `af99d48`、T6.5a `bfad285`、T6.6a `5836e63`、T6.7a `6379348`/`59c5bd5`；以 `git log --oneline` 为准。
+  - E7（14/14 ✅）：T7.1a `31935d5`、T7.2a `c24adb8`、T7.2b `3832b12`/`68fd8d8`、T7.2c `764eb3f`、T7.3a `3563346`、T7.3b `d61a6f8`、T7.3c `2766813`/`643abf4`、T7.3d `520964e`、T7.3e `30f3b43`、T7.4a `b814d82`、T7.4b `3339325`、T7.4c `690bddf`、T7.5a `8bb252a`、T7.6a `a7bdbe6`。
+  - 另：用户阈值调整 commit `818ecb7`（weekly soft 88→95、hard 95→98；`scripts/afp.sh`、`scripts/pi/afp-status.ts`、`docs/AGENT_RULES.md`）。
   - `cargo fmt/clippy -D warnings/test --workspace` 全绿；新增 deps：`toml 0.8`、`keyring 3`、`base64 0.22`、`reqwest 0.12(blocking/json/rustls-tls)`、`wiremock 0.6(dev)`、`tokio 1(dev)`，均记入 `docs/DEPENDENCIES.md`。
 - **git 状态**：`HEAD` 为 `a7bdbe6`（本交接随后作为 docs commit 推送）；`git status -sb` 干净且与 `origin/main` 同步；push 成功。
 - **下一个微任务**：**T8.1a** — clap 最终骨架：全局 `--home/--json/--verbose`、子命令声明、退出码（0/2/3/4/5）。
