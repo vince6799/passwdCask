@@ -17,8 +17,9 @@
 | E5 本地存储与会话 | ✅ 2026-12-30 | 14/14 完成（T5.6a/T5.6b 合并提交） |
 | E6 同步引擎 | ✅ 2026-12-30 | 13/13 完成 |
 | E6 同步引擎 | 🟨 进行中（1/13） | 见下表 |
-| E7 RemoteStore 实现 | 🟨 进行中（13/14） | T7.5a 完成；T7.6a 下一项 |
-| E8–E12 | ⬜ | 见下表 |
+| E7 RemoteStore 实现 | ✅ 2026-12-30 | 14/14 完成 |
+| E8 CLI `passwdcask` | ⬜ | 见下表 |
+| E9–E12 | ⬜ | 见下表 |
 
 ## 环境事实
 
@@ -151,7 +152,7 @@
 | T7.4b | [x] | `put` 带 `If-Match:<etag>`（新建 `If-None-Match:*`）、MKCOL 建目录、Basic Auth、重定向与 404/412 处理 | `remote/webdav.rs` | wiremock 测试 | 1.5h |
 | T7.4c | [x] | wiremock 测试套件：条件写/ETag 变化/404/412/MKCOL | `tests/remote_webdav.rs` | 绿 | 1h |
 | T7.5a | [x] | 真实 GitHub 手动联调（可选；用户通过环境变量/配置提供自己的私有仓库 owner/repo，不内置 `caskdb`；脚本 `scripts/gh_smoke_check.sh` 或文档步骤，不跑 CI） | `docs/REMOTES.md` 操作步骤 | 用户确认后手测 | 0.75h |
-| T7.6a | [ ] | `docs/REMOTES.md` 编写：三种后端（LocalFolder/WebDAV/用户自配 GitHub）配置、token 权限（细粒度 contents 读写）、同步文件夹+LocalFolder 推荐、MVP 单 remote 限制、已知限制（git 历史/元数据） | docs | 完整可操作 | 0.5h |
+| T7.6a | [x] | `docs/REMOTES.md` 编写：三种后端（LocalFolder/WebDAV/用户自配 GitHub）配置、token 权限（细粒度 contents 读写）、同步文件夹+LocalFolder 推荐、MVP 单 remote 限制、已知限制（git 历史/元数据） | docs | 完整可操作 | 0.5h |
 
 ## E8 CLI `passwdcask`（16 个微任务，≈20h）
 
