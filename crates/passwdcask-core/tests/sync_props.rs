@@ -223,7 +223,7 @@ proptest! {
                 add_item(&conn_b, &id, &format!("B {id}"), day);
             }
         }
-        prop_assert!(latest_seq(&conn_b) >= 1 + b_days.len() as u64);
+        prop_assert!(latest_seq(&conn_b) > b_days.len() as u64);
 
         // Reconnect: B syncs (pull+merge+push), A pulls.
         let merged = converge(&remote, &conn_a, &conn_b, 1_000_000);
@@ -232,7 +232,7 @@ proptest! {
             prop_assert!(merged_ids.contains(id), "lost item {id}");
         }
         prop_assert_eq!(merged_ids, expected);
-        prop_assert!(latest_seq(&conn_b) >= 1 + b_days.len() as u64);
+        prop_assert!(latest_seq(&conn_b) > b_days.len() as u64);
     }
 
     #[test]
