@@ -6,12 +6,14 @@
 //! bytes and non-secret metadata are stored (`docs/PLAN.md` §7.4).
 
 use super::db::{
-    delete_blob, get_sync_state, latest_blob, recent_blobs, save_blob, set_sync_state, BlobRecord,
-    BlobSource, DbError, SyncState,
+    delete_blob, get_blob, get_sync_state, latest_blob, recent_blobs, save_blob, set_sync_state,
+    BlobRecord, BlobSource, DbError, SyncState,
 };
 use crate::crypto::kdf::KdfParams;
 use crate::crypto::keys::SymKey;
-use crate::format::{container_rev_hex, parse_container, seal, FormatError, VaultContainer};
+use crate::format::{
+    container_rev_hex, open as open_container, parse_container, seal, FormatError, VaultContainer,
+};
 use crate::vault::Vault;
 use rusqlite::Connection;
 use thiserror::Error;
@@ -34,6 +36,14 @@ pub enum VaultStoreError {
     /// Vault sequence number would overflow `u64`.
     #[error("sequence number overflow for vault {0}")]
     SequenceOverflow(String),
+    /// Requested local revision does not exist for this vault.
+    #[error("local revision {rev} not found for vault {vault_id}")]
+    RevNotFound {
+        /// Vault identifier.
+        vault_id: String,
+        /// Requested local revision.
+        rev: String,
+    },
 }
 
 /// The version that was just saved by [`VaultStore::save_new_version`].
@@ -89,6 +99,35 @@ impl<'a> VaultStore<'a> {
     /// or modified by this method.
     pub fn delete_local_blob(&self, vault_id: &str, rev: &str) -> Result<bool, VaultStoreError> {
         Ok(delete_blob(self.conn, vault_id, rev)?)
+    }
+
+    /// Restore the plaintext content of an older locally cached revision
+    /// (`rev`) as a brand-new version (`seq = latest + 1`, `prev = latest
+    /// payload_hash`) and mark `sync_state.dirty = true` (`T6.6a`).
+    ///
+    /// The old blob is authenticated/decrypted with `ak`; the restored version
+    /// is always a new forward version (never rewrites history). Remote storage
+    /// is untouched until the next sync.
+    pub fn restore_rev(
+        &self,
+        ak: &SymKey,
+        kdf: &KdfParams,
+        vault_id: &str,
+        rev: &str,
+        now: u64,
+    ) -> Result<SavedVersion, VaultStoreError> {
+        let record =
+            get_blob(self.conn, vault_id, rev)?.ok_or_else(|| VaultStoreError::RevNotFound {
+                vault_id: vault_id.to_string(),
+                rev: rev.to_string(),
+            })?;
+        let opened = open_container(ak, &record.bytes)?;
+        if opened.vault.id != vault_id {
+            return Err(VaultStoreError::Format(FormatError::BadPayload(
+                "restored container vault id does not match requested vault".into(),
+            )));
+        }
+        self.save_new_version(ak, kdf, &opened.vault, now)
     }
 
     /// Seal and persist a new vault version.
@@ -448,5 +487,44 @@ mod tests {
         let next = store.save_new_version(&ak, &kdf, &vault, 30).unwrap();
         assert_eq!(next.seq, 1, "no local history left -> restarts at seq 1");
         assert_eq!(next.prev, None);
+    }
+
+    #[test]
+    fn restore_rev_seals_old_content_as_next_version_with_dirty_state() {
+        let conn = open_in_memory().unwrap();
+        let store = VaultStore::new(&conn);
+        let ak = test_ak();
+        let kdf = test_kdf();
+        let vault = test_vault(VAULT_ID);
+
+        let v1 = store.save_new_version(&ak, &kdf, &vault, 10).unwrap();
+        let mut vault2 = vault.clone();
+        vault2.items[0].title = "Changed title".into();
+        vault2.updated_at += 10;
+        let v2 = store.save_new_version(&ak, &kdf, &vault2, 20).unwrap();
+
+        // Restore v1 content as a new forward version (seq 3).
+        let restored = store.restore_rev(&ak, &kdf, VAULT_ID, &v1.rev, 30).unwrap();
+        assert_eq!(restored.seq, 3);
+        assert_eq!(restored.prev.as_deref(), Some(v2.payload_hash.as_str()));
+        assert_ne!(restored.rev, v1.rev);
+        let opened = open(&ak, &restored.bytes).unwrap();
+        assert_eq!(opened.vault, vault);
+        assert_eq!(opened.seq, 3);
+        assert_eq!(opened.prev.as_deref(), Some(v2.payload_hash.as_str()));
+        let state = get_sync_state(&conn, VAULT_ID).unwrap().unwrap();
+        assert!(state.dirty);
+        assert_eq!(store.history(VAULT_ID).unwrap()[0].seq, 3);
+
+        // Unknown rev fails without writing anything.
+        let before = store.history(VAULT_ID).unwrap().len();
+        let err = store
+            .restore_rev(&ak, &kdf, VAULT_ID, "no-such-rev", 40)
+            .unwrap_err();
+        assert!(
+            matches!(err, VaultStoreError::RevNotFound { .. }),
+            "{err:?}"
+        );
+        assert_eq!(store.history(VAULT_ID).unwrap().len(), before);
     }
 }

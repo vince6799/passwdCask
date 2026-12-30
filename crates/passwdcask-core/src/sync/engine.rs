@@ -47,6 +47,14 @@ pub enum SyncAction {
     Merged,
 }
 
+/// Adapter for remote version history listing (`T6.6a`).
+///
+/// Returns backend heads newest-first, mapping backend failures into
+/// [`SyncError::Remote`].
+pub fn list_remote_history(remote: &dyn RemoteStore) -> Result<Vec<RemoteHead>, SyncError> {
+    Ok(remote.list_history()?)
+}
+
 /// Result of one [`sync_once`] call. `vault` is the final decrypted vault in
 /// memory (never logged/persisted); `report` is in-memory only.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -569,6 +577,7 @@ mod tests {
         get_sync_state, latest_blob, open_in_memory, recent_blobs, save_blob, set_sync_state,
         BlobRecord, BlobSource, SyncState,
     };
+    use crate::store::VaultStore;
     use crate::vault::{Category, Item};
 
     const ACCOUNT: &str = "00112233445566778899aabbccddeeff";
@@ -954,5 +963,62 @@ mod tests {
             local_count
         );
         assert_eq!(get_sync_state(&conn, VAULT_ID).unwrap().unwrap(), state);
+    }
+
+    #[test]
+    fn list_remote_history_adapter_returns_versions_newest_first() {
+        let conn = open_in_memory().unwrap();
+        let remote = MemoryStore::new();
+        let v1 = vault_with(&["a"], 100);
+        let (_, _, payload1) = store_local_blob(&conn, &v1, 1, None, 10);
+        set_state(&conn, None, 0, true);
+        sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v1, 1000).unwrap();
+
+        let v2 = vault_with(&["a", "b"], 200);
+        let (bytes2, _, _) = seal_bytes(&v2, 2, Some(&payload1));
+        let head1 = remote.head().unwrap();
+        remote.put(Some(&head1.rev), &bytes2, "second").unwrap();
+
+        let history = list_remote_history(&remote).unwrap();
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].seq, 2);
+        assert_eq!(history[1], head1);
+    }
+
+    #[test]
+    fn restore_rev_then_sync_uploads_new_forward_version() {
+        let conn = open_in_memory().unwrap();
+        let remote = MemoryStore::new();
+        let v1 = vault_with(&["a"], 100);
+        let (_, _, payload1) = store_local_blob(&conn, &v1, 1, None, 10);
+        set_state(&conn, None, 0, true);
+        sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v1, 1000).unwrap();
+
+        let store = VaultStore::new(&conn);
+        let v2 = vault_with(&["a", "b"], 200);
+        let saved2 = store
+            .save_new_version(&test_ak(), &test_kdf(), &v2, 100)
+            .unwrap();
+        assert_eq!(saved2.seq, 2);
+
+        // Restore v1 content as seq 3, then sync pushes it as a new remote version.
+        let seq1_rev = recent_blobs(&conn, VAULT_ID, 10)
+            .unwrap()
+            .into_iter()
+            .find(|b| b.seq == 1)
+            .unwrap()
+            .rev;
+        let restored = store
+            .restore_rev(&test_ak(), &test_kdf(), VAULT_ID, &seq1_rev, 300)
+            .unwrap();
+        assert_eq!(restored.seq, 3);
+        let out = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v1, 2000).unwrap();
+        assert_eq!(out.action, SyncAction::Pushed);
+        assert_eq!(remote.head().unwrap().seq, 3);
+        let opened = open_container(&test_ak(), &remote.get().unwrap()).unwrap();
+        assert_eq!(opened.vault, v1);
+        assert_eq!(opened.seq, 3);
+        assert_eq!(opened.prev.as_deref(), Some(saved2.payload_hash.as_str()));
+        let _ = payload1;
     }
 }
