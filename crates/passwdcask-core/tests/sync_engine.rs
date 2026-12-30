@@ -440,16 +440,17 @@ fn tamper_detection_rejects_seq_rollback() {
     set_state(&conn, None, 0, true);
     sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v1, 1000).unwrap();
 
-    let v3 = vault_with(&["a", "x"], 300);
-    store_local(&conn, &v3, 3, Some(&payload1), 1500);
-    set_state(&conn, Some("stale-rev"), 1, true);
-    let err = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v3, 2000).unwrap_err();
+    // Device previously synchronized remote seq 2; remote now reports seq 1.
+    let v2 = vault_with(&["a", "x"], 300);
+    store_local(&conn, &v2, 2, Some(&payload1), 1500);
+    set_state(&conn, Some("stale-rev"), 2, true);
+    let err = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v2, 2000).unwrap_err();
     assert!(
         matches!(
             err,
             SyncError::RollbackDetected {
                 remote_seq: 1,
-                local_seq: 3
+                local_seq: 2
             }
         ),
         "{err:?}"

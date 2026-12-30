@@ -394,10 +394,16 @@ fn sync_once_inner(
     }
 
     // 4. Remote changed (or first sync with existing remote): rollback check.
-    if head.seq < local.max_seq {
+    //
+    // Compare against the last remote sequence this device has seen
+    // (`sync_state.last_seq`), not the highest unsynced local fork version:
+    // offline local edits legitimately advance the local seq beyond the remote
+    // head and must merge rather than be flagged as a rollback.
+    let last_synced_seq = local.state.as_ref().map(|s| s.last_seq).unwrap_or(0);
+    if head.seq < last_synced_seq {
         return Err(SyncError::RollbackDetected {
             remote_seq: head.seq,
-            local_seq: local.max_seq,
+            local_seq: last_synced_seq,
         });
     }
 
@@ -471,8 +477,10 @@ fn sync_once_inner(
     let merged = merge_vaults(vault, &opened.vault, now);
     let merged_vault = merged.vault;
 
-    // 5. Pure pull: merged result already equals the remote vault.
-    if merged_vault == opened.vault {
+    // 5. Pure pull: merged result already equals the remote vault and the
+    // remote is strictly ahead of the local cache (otherwise saving an older
+    // remote seq could leave a stale higher-seq local fork as latest).
+    if merged_vault == opened.vault && local.max_seq < opened.seq {
         let tx = conn.unchecked_transaction()?;
         save_blob(
             &tx,
@@ -801,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn rollback_detected_when_remote_seq_is_behind_local_max() {
+    fn rollback_detected_when_remote_seq_is_behind_last_synced_seq() {
         let conn = open_in_memory().unwrap();
         let remote = MemoryStore::new();
         let v1 = vault_with(&["a"], 100);
@@ -809,22 +817,47 @@ mod tests {
         set_state(&conn, None, 0, true);
         sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v1, 100).unwrap();
 
-        // Local has seq 3 blob; remote only seq 1. Pretend the remote head is
-        // not the last-synced revision so the remote-changed path runs.
-        let v3 = vault_with(&["a", "x"], 300);
-        store_local_blob(&conn, &v3, 3, Some(&payload1), 200);
-        set_state(&conn, Some("stale-rev"), 1, true);
-        let err = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v3, 300).unwrap_err();
+        // This device previously saw remote seq 2 (state.last_seq = 2), but
+        // the remote now reports seq 1 at a different rev -> rollback.
+        let v2 = vault_with(&["a", "x"], 300);
+        store_local_blob(&conn, &v2, 2, Some(&payload1), 200);
+        set_state(&conn, Some("stale-rev"), 2, true);
+        let err = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v2, 300).unwrap_err();
         assert!(
             matches!(
                 err,
                 SyncError::RollbackDetected {
                     remote_seq: 1,
-                    local_seq: 3
+                    local_seq: 2
                 }
             ),
             "{err:?}"
         );
+    }
+
+    #[test]
+    fn local_offline_versions_ahead_of_remote_merge_instead_of_rollback() {
+        let conn = open_in_memory().unwrap();
+        let remote = MemoryStore::new();
+        let v1 = vault_with(&["a"], 100);
+        let (_, _, payload1) = store_local_blob(&conn, &v1, 1, None, 10);
+        set_state(&conn, None, 0, true);
+        sync_once(&remote, &conn, &test_ak(), &test_kdf(), &v1, 1000).unwrap();
+
+        // Remote advances one version; local device made two offline versions.
+        let remote_v2 = vault_with(&["a", "r"], 200);
+        let (rbytes, _, _) = seal_bytes(&remote_v2, 2, Some(&payload1));
+        remote
+            .put(Some(&remote.head().unwrap().rev), &rbytes, "remote")
+            .unwrap();
+        let local_v3 = vault_with(&["a", "x"], 150);
+        store_local_blob(&conn, &local_v3, 3, Some(&payload1), 1500);
+        set_state(&conn, Some(&remote.list_history().unwrap()[1].rev), 1, true);
+
+        let out = sync_once(&remote, &conn, &test_ak(), &test_kdf(), &local_v3, 2000).unwrap();
+        assert_eq!(out.action, SyncAction::Merged);
+        let ids: Vec<&str> = out.vault.items.iter().map(|i| i.id.as_str()).collect();
+        assert!(ids.contains(&"a") && ids.contains(&"x") && ids.contains(&"r"));
     }
 
     #[test]
