@@ -2,6 +2,31 @@
 
 > 规则见 `docs/AGENT_RULES.md`。新记录写在上方，保留最近 3 次。当前记录：
 
+## 2026-12-30 22:12（E5 完成 + E6 推进到 6/13，weekly soft 触发收尾）
+
+- **生成时间 / AFP 快照**（北京时间 2026-12-30 22:12；`scripts/afp.sh` exit 2，level=soft，reasons=[weekly >= soft]）：
+  - 5h：**3.20%**（320.11 / 10000），reset_at `2026-12-31T02:40:34+08:00`
+  - weekly：**88.09%**（30831.56 / 35000，≥ soft 88%），reset_at `2027-01-04T00:00:00+08:00`；monthly：30.83%
+  - ⚠️ 下次开始先跑 `bash scripts/afp.sh`；若仍为 exit 2/3，按规则写交接/停工，不开新任务。
+- **本轮完成（E5 收尾 3 项 + E6 6 项，全部已验证并 push）**：
+  - T5.5a `1171118`、T5.5b `3e09296`、T5.6a+T5.6b `aa37308`；T6.1a `6492994`、T6.1b `81e1c9f`、T6.2a `1f4222e`、T6.2b `17eb265`、T6.3a `82efc5e`、T6.3b `92e7f99`。
+  - 结果：E5 全部完成（14/14，原表写 13 行已更正）；E6 6/13。`cargo test --workspace` 全绿（195 unit + 所有集成测试）。
+- **git 状态**：`HEAD` 为 `92e7f99`（本交接随后作为 docs commit 推送）；`git status -sb` 干净且与 `origin/main` 同步；push 成功。
+- **下一个微任务**：**T6.3c** — merge proptest。
+  - 交付：新建 `crates/passwdcask-core/tests/sync_merge_props.rs`（proptest）；验收 `cargo test -p passwdcask-core sync`。
+  - 第一步：构造 Item/Vault 随机策略（id 从有限集合保证重叠、title/fields/updated_at/deleted_at/conflict 随机），调用 `merge_vaults(local, remote, now)`；断言 (1) 交换 local/remote 得到相同 `merged.vault`（含 conflict copy）一致，冲突 id 集合一致；(2) 不丢条目：所有非冲突 id 的期望保留/union 出现；若暴露现有对称性/边界 bug 直接修 `sync/merge.rs`。
+- **进行中**：无。
+- **本轮决策/实现要点**：
+  1. 新依赖：`toml 0.8`（T5.5a）、`keyring 3`（T5.5b，features apple-native/windows-native/linux-native；测试只用 MemoryCredStore，不碰真实 keyring），已记入 `docs/DEPENDENCIES.md`。
+  2. `config.rs`：`DeviceConfig{account_id,vault_id,remotes[]}` TOML，`deny_unknown_fields`，`MAX_REMOTES_PER_VAULT=1`，0600 落盘；`RemoteConfig` 移到 `remote/config.rs` 并在 config.rs re-export（内部 tag `kind=local|webdav|git`；Git 含 provider/api_base/owner/repo/branch(`main`)/path(`vaults/<vault_id>.cblob`)；校验、`ensure_supported()` GitLab/Gitea → `RemoteError::Unsupported`、`resolve_credential(store, allow_env)`）。
+  3. `store/creds.rs`：`CredStore` trait（keyring/memory 实现）、`SecretBox` 返回、常量 `GITHUB_TOKEN_CRED`/`WEBDAV_PASSWORD_CRED`、`secret_key_cred_key(account)`、env 仅显式 `allow_env`（`PASSWDCASK_GITHUB_TOKEN`/`PASSWDCASK_WEBDAV_PASSWORD`）。
+  4. `session` 改为目录模块：`init::{create_vault, init_vault}`；init 先校验主密码策略（`check_password`），生成 account/vault id + Secret Key + KDF，seal seq=1；持久化 blob+sync_state(dirty) 事务、0600 config、Secret Key 入 CredStore；cred 失败回滚新 config/blob/sync_state；`kit::KitData`（T9.1a 扩展渲染）已建，`InitResult` Debug 脱敏。
+  5. `remote` 改为目录模块：同步 trait `RemoteStore{head,get,put(base_rev,blob,message),list_history}`（对象安全）；`RemoteHead{rev,seq,size}`；错误集 Conflict{expected,actual}/NotFound/Auth/Network/RateLimited/Unsupported/Other；`MemoryStore`（sha256 rev、CAS、全部历史、`MemoryOp` 一次性注入失败，内部 canopy 字节可解析时取 seq 否则 0）。
+  6. `sync` 改为目录模块：`merge_vaults(local,remote,now) -> MergeOutcome{vault, report}`；`CONFLICT_WINDOW_SECS=300`（边界含 300 算冲突）；tombstone 永远胜 live（双 tombstone 取较晚 deleted_at）；内容相同（忽略 updated_at）不冲突；平手用规范 JSON 字典序确定；冲突保留赢家于原 id、输家副本 id=`conflict-<sha256前16hex>` 且 `conflict=true`/`conflict_of=Some(原id)`；`MergeReport{added,updated,deleted,conflicts}` 相对 local 分类（冲突副本不计 added，conflicts 含完整两份 Item，仅内存，不序列化）。
+  7. **偏差**：T5.6a 与 T5.6b 合并提交 `aa37308`（同 T4.2c/T4.3a 先例）；`TASKS.md` E5 行数由 13 更正为 14。
+- **未决问题**：无阻塞。后续 T6.4 同步引擎可据 `sync_state.last_rev/last_seq/dirty` 语义继续；`MergeReport` 暂无 Serialize（避免交互报告带走字段值，T8.5b CLI 输出 ids 即可）。
+- **环境备注**：arkcli SSO 可用；AFP 正常；push 成功；工作区干净；本轮实际消耗 weekly ≈ 0.69%（87.4? → 88.09%，起点 87.18% 约 +0.91%）。
+
 ## 2026-12-30 00:53（E5 本地存储/会话推进到 10/13，会话收尾）
 
 - **生成时间 / AFP 快照**（北京时间 2026-12-30 00:53；`scripts/afp.sh` level=ok，tier=medium）：
