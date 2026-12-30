@@ -17,7 +17,7 @@
 | E5 本地存储与会话 | ✅ 2026-12-30 | 14/14 完成（T5.6a/T5.6b 合并提交） |
 | E6 同步引擎 | ✅ 2026-12-30 | 13/13 完成 |
 | E6 同步引擎 | 🟨 进行中（1/13） | 见下表 |
-| E7 RemoteStore 实现 | 🟨 进行中（8/14） | T7.3d 完成；T7.3e 下一项 |
+| E7 RemoteStore 实现 | 🟨 进行中（9/14） | T7.3e 完成；T7.4a 下一项 |
 | E8–E12 | ⬜ | 见下表 |
 
 ## 环境事实
@@ -146,7 +146,7 @@
 | T7.3b | [x] | `put` 小文件（≤1MB）：PUT 带 `sha`=base_rev（新建用 `If-None-Match`/无 sha）+ 错误映射（401/403/404/409/422/429）+ 退避重试 3 次 | `remote/github.rs` | wiremock 测试 | 1.5h |
 | T7.3c | [x] | `put` 大文件（>1MB）：Git Data API（blob→tree→commit→PATCH ref，ref 更新前二次校验 head，冲突→Conflict） | `remote/github.rs` | wiremock 测试 | 1.5h |
 | T7.3d | [x] | wiremock 离线测试套件：首次写、条件写冲突、大文件路径、429 重试、401 Auth、404 NotFound | `tests/remote_github.rs` | 绿（无需真实网络） | 1.5h |
-| T7.3e | [ ] | `GitHubConfig` 用户配置化（映射自通用 Git `RemoteConfig`，`provider` 固定 GitHub）：owner/repo/branch/path 不设内置默认（不再有 vince6799/caskdb 的 `default_preset()`）；branch 默认 `main`、path 模板 `vaults/<vault_id>.cblob`；缺 owner/repo 报错 + 单测 | `remote/github.rs` | 单测 | 0.25h |
+| T7.3e | [x] | `GitHubConfig` 用户配置化（映射自通用 Git `RemoteConfig`，`provider` 固定 GitHub）：owner/repo/branch/path 不设内置默认（不再有 vince6799/caskdb 的 `default_preset()`）；branch 默认 `main`、path 模板 `vaults/<vault_id>.cblob`；缺 owner/repo 报错 + 单测 | `remote/github.rs` | 单测 | 0.25h |
 | T7.4a | [ ] | `WebDavStore`：PROPFIND/HEAD/GET、ETag 作 rev、错误映射 | `remote/webdav.rs` | wiremock 测试 | 1.25h |
 | T7.4b | [ ] | `put` 带 `If-Match:<etag>`（新建 `If-None-Match:*`）、MKCOL 建目录、Basic Auth、重定向与 404/412 处理 | `remote/webdav.rs` | wiremock 测试 | 1.5h |
 | T7.4c | [ ] | wiremock 测试套件：条件写/ETag 变化/404/412/MKCOL | `tests/remote_webdav.rs` | 绿 | 1h |

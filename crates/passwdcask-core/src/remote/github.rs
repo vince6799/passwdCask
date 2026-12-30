@@ -1404,4 +1404,36 @@ mod tests {
             "must not PATCH ref after head race"
         );
     }
+
+    #[test]
+    fn from_remote_config_maps_custom_user_fields_without_default_preset() {
+        let remote: RemoteConfig = toml::from_str(
+            "kind = \"git\"\nprovider = \"github\"\napi_base = \"https://ghe.example.invalid/api/v3\"\nowner = \"user-owner\"\nrepo = \"user-repo\"\nbranch = \"trunk\"\npath = \"custom/<vault_id>.cblob\"\n",
+        )
+        .unwrap();
+        let gh = GitHubConfig::from_remote_config(&remote).unwrap();
+        assert_eq!(gh.owner, "user-owner");
+        assert_eq!(gh.repo, "user-repo");
+        assert_eq!(gh.branch, "trunk");
+        assert_eq!(gh.path, "custom/<vault_id>.cblob");
+        assert_eq!(gh.api_base, "https://ghe.example.invalid/api/v3");
+        assert_eq!(gh.blob_path("v1"), "custom/v1.cblob");
+
+        // No built-in account/repository identifiers in defaults or mapping.
+        for s in [
+            DEFAULT_GITHUB_API_BASE,
+            DEFAULT_GITHUB_BRANCH,
+            DEFAULT_GITHUB_PATH_TEMPLATE,
+        ] {
+            assert!(!s.contains("vince6799"));
+            assert!(!s.contains("caskdb"));
+        }
+        // Missing owner or repo fails validation (JSON deserialization itself
+        // already rejects missing required fields).
+        assert!(GitHubConfig::new("", "r").is_err());
+        assert!(GitHubConfig::new("o", "").is_err());
+        let missing: Result<RemoteConfig, _> =
+            toml::from_str("kind = \"git\"\nprovider = \"github\"\nrepo = \"r\"\n");
+        assert!(missing.is_err());
+    }
 }
